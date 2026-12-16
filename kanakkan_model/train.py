@@ -8,6 +8,7 @@ an 80/20 held-out test split (>=30 samples).
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -22,8 +23,18 @@ from sklearn.pipeline import Pipeline
 from supabase_loader import RealUserSnapshot, fetch_real_user_snapshot
 
 ARTIFACTS_DIR = Path(__file__).parent / "artifacts"
-MODEL_PATH = ARTIFACTS_DIR / "kanakkan_cfo_model.joblib"
-SCORECARD_PATH = ARTIFACTS_DIR / "scorecard.json"
+
+
+def get_user_artifact_paths(user_id: str) -> tuple[Path, Path]:
+    safe_uid = re.sub(r"[^a-zA-Z0-9_-]", "", user_id)
+    if not safe_uid:
+        raise ValueError("Invalid user_id for artifact storage.")
+    user_dir = ARTIFACTS_DIR / "users" / safe_uid
+    user_dir.mkdir(parents=True, exist_ok=True)
+    return (
+        user_dir / "kanakkan_cfo_model.joblib",
+        user_dir / "scorecard.json",
+    )
 
 
 def build_feature_text(
@@ -94,6 +105,7 @@ def train_and_verify(
     snapshot: RealUserSnapshot = fetch_real_user_snapshot(
         email=email, password=password
     )
+    model_path, scorecard_path = get_user_artifact_paths(snapshot.user_id)
 
     tagged_debits = [
         t
@@ -116,7 +128,7 @@ def train_and_verify(
             "rows": [],
             "trained_at": datetime.now().isoformat(),
         }
-        SCORECARD_PATH.write_text(json.dumps(scorecard, indent=2), encoding="utf-8")
+        scorecard_path.write_text(json.dumps(scorecard, indent=2), encoding="utf-8")
         return scorecard
 
     X = [
@@ -144,7 +156,7 @@ def train_and_verify(
             "rows": [],
             "trained_at": datetime.now().isoformat(),
         }
-        SCORECARD_PATH.write_text(json.dumps(scorecard, indent=2), encoding="utf-8")
+        scorecard_path.write_text(json.dumps(scorecard, indent=2), encoding="utf-8")
         return scorecard
 
     verification_rows: list[dict[str, Any]] = []
@@ -220,7 +232,7 @@ def train_and_verify(
     # Fit final production model on 100% of real tagged data
     final_model = _make_pipeline()
     final_model.fit(X, y)
-    joblib.dump(final_model, MODEL_PATH)
+    joblib.dump(final_model, model_path)
 
     scorecard = {
         "status": "trained",
@@ -234,7 +246,7 @@ def train_and_verify(
         "rows": verification_rows,
         "trained_at": datetime.now().isoformat(),
     }
-    SCORECARD_PATH.write_text(json.dumps(scorecard, indent=2), encoding="utf-8")
+    scorecard_path.write_text(json.dumps(scorecard, indent=2), encoding="utf-8")
     return scorecard
 
 

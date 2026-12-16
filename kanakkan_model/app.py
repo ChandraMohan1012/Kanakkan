@@ -18,7 +18,7 @@ from cfo_engine import (
     forecast_wealth_comparison,
 )
 from supabase_loader import fetch_real_user_snapshot
-from train import MODEL_PATH, SCORECARD_PATH, build_feature_text, train_and_verify
+from train import build_feature_text, get_user_artifact_paths, train_and_verify
 
 app = FastAPI(title="Kanakkan CFO", version="1.0.0")
 
@@ -34,6 +34,8 @@ class PredictPayload(BaseModel):
     hour: int = 12
     is_weekend: bool = False
     upi_vpa: str | None = None
+    email: str | None = None
+    password: str | None = None
 
 
 class GoalPayload(BaseModel):
@@ -76,11 +78,12 @@ def health() -> dict[str, str]:
 def get_scorecard(payload: AuthPayload) -> dict[str, Any]:
     email, password = _require_credentials(payload)
     try:
-        fetch_real_user_snapshot(email=email, password=password)
+        snap = fetch_real_user_snapshot(email=email, password=password)
     except Exception as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
-    if SCORECARD_PATH.exists():
-        return json.loads(SCORECARD_PATH.read_text(encoding="utf-8"))
+    _, scorecard_path = get_user_artifact_paths(snap.user_id)
+    if scorecard_path.exists():
+        return json.loads(scorecard_path.read_text(encoding="utf-8"))
     return {"status": "not_trained", "rows": [], "accuracy_pct": None}
 
 
@@ -129,12 +132,20 @@ def api_snapshot(payload: AuthPayload) -> dict[str, Any]:
 
 @app.post("/api/predict")
 def api_predict(payload: PredictPayload) -> dict[str, Any]:
-    if not MODEL_PATH.exists():
+    email, password = _require_credentials(
+        AuthPayload(email=payload.email, password=payload.password)
+    )
+    try:
+        snap = fetch_real_user_snapshot(email=email, password=password)
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    model_path, _ = get_user_artifact_paths(snap.user_id)
+    if not model_path.exists():
         raise HTTPException(
             status_code=400,
             detail="Model not trained yet. Click 'Sync & Train on Real Data' first.",
         )
-    model = joblib.load(MODEL_PATH)
+    model = joblib.load(model_path)
     now = datetime.now()
     # Adjust weekday to match is_weekend flag for feature building
     target_weekday = 5 if payload.is_weekend else 2
@@ -556,6 +567,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     const res = await fetch('/api/predict', {
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({
+        ...creds(),
         payee: document.getElementById('pPayee').value,
         amount_inr: Number(document.getElementById('pAmt').value || 0),
         hour: Number(document.getElementById('pHour').value || 12)
