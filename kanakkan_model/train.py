@@ -8,7 +8,9 @@ an 80/20 held-out test split (>=30 samples).
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -16,13 +18,36 @@ from typing import Any
 import joblib
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import accuracy_score
+from sklearn.metrics import accuracy_score, classification_report
 from sklearn.model_selection import LeaveOneOut, train_test_split
 from sklearn.pipeline import Pipeline
 
 from supabase_loader import RealUserSnapshot, fetch_real_user_snapshot
 
 ARTIFACTS_DIR = Path(__file__).parent / "artifacts"
+_LOCKS_GUARD = threading.Lock()
+_USER_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _get_user_lock(user_id: str) -> threading.Lock:
+    with _LOCKS_GUARD:
+        lock = _USER_LOCKS.get(user_id)
+        if lock is None:
+            lock = threading.Lock()
+            _USER_LOCKS[user_id] = lock
+        return lock
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _atomic_dump_joblib(obj: Any, path: Path) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    joblib.dump(obj, tmp)
+    os.replace(tmp, path)
 
 
 def get_user_artifact_paths(user_id: str) -> tuple[Path, Path]:
@@ -100,11 +125,17 @@ def _make_pipeline() -> Pipeline:
 def train_and_verify(
     email: str | None = None,
     password: str | None = None,
+    bearer_token: str | None = None,
 ) -> dict[str, Any]:
     ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
     snapshot: RealUserSnapshot = fetch_real_user_snapshot(
-        email=email, password=password
+        email=email, password=password, bearer_token=bearer_token
     )
+    with _get_user_lock(snapshot.user_id):
+        return _train_for_snapshot(snapshot)
+
+
+def _train_for_snapshot(snapshot: RealUserSnapshot) -> dict[str, Any]:
     model_path, scorecard_path = get_user_artifact_paths(snapshot.user_id)
 
     tagged_debits = [
@@ -128,7 +159,9 @@ def train_and_verify(
             "rows": [],
             "trained_at": datetime.now().isoformat(),
         }
-        scorecard_path.write_text(json.dumps(scorecard, indent=2), encoding="utf-8")
+        if model_path.exists():
+            model_path.unlink(missing_ok=True)
+        _atomic_write_text(scorecard_path, json.dumps(scorecard, indent=2))
         return scorecard
 
     X = [
@@ -156,13 +189,18 @@ def train_and_verify(
             "rows": [],
             "trained_at": datetime.now().isoformat(),
         }
-        scorecard_path.write_text(json.dumps(scorecard, indent=2), encoding="utf-8")
+        if model_path.exists():
+            model_path.unlink(missing_ok=True)
+        _atomic_write_text(scorecard_path, json.dumps(scorecard, indent=2))
         return scorecard
 
     verification_rows: list[dict[str, Any]] = []
     eval_method: str
 
-    if len(tagged_debits) < 30:
+    class_counts = {c: y.count(c) for c in unique_classes}
+    can_stratify = len(tagged_debits) >= 30 and min(class_counts.values()) >= 2
+
+    if not can_stratify:
         eval_method = "Leave-One-Out Cross-Validation (100% Real Data)"
         loo = LeaveOneOut()
         y_true_eval: list[str] = []
@@ -228,11 +266,15 @@ def train_and_verify(
             )
 
     acc = accuracy_score(y_true_eval, y_pred_eval)
+    report = classification_report(
+        y_true_eval, y_pred_eval, output_dict=True, zero_division=0
+    )
+    macro_f1 = float(report.get("macro avg", {}).get("f1-score", 0.0))
 
     # Fit final production model on 100% of real tagged data
     final_model = _make_pipeline()
     final_model.fit(X, y)
-    joblib.dump(final_model, model_path)
+    _atomic_dump_joblib(final_model, model_path)
 
     scorecard = {
         "status": "trained",
@@ -241,12 +283,13 @@ def train_and_verify(
         "tagged_debits_count": len(tagged_debits),
         "classes": unique_classes,
         "accuracy_pct": round(acc * 100, 1),
+        "macro_f1_pct": round(macro_f1 * 100, 1),
         "matched_count": sum(1 for r in verification_rows if r["match"]),
         "tested_count": len(verification_rows),
         "rows": verification_rows,
         "trained_at": datetime.now().isoformat(),
     }
-    scorecard_path.write_text(json.dumps(scorecard, indent=2), encoding="utf-8")
+    _atomic_write_text(scorecard_path, json.dumps(scorecard, indent=2))
     return scorecard
 
 

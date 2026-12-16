@@ -30,31 +30,61 @@ class RealUserSnapshot:
     capture_health: dict[str, Any] | None
 
 
+def authenticate_user(
+    bearer_token: str | None = None,
+    email: str | None = None,
+    password: str | None = None,
+    supabase_url: str | None = None,
+    supabase_key: str | None = None,
+) -> tuple[Client, str, str, str]:
+    """Authenticates via Supabase JWT Bearer token or email/password.
+
+    Returns `(client, user_id, user_email, access_token)` without querying tables.
+    """
+    url = supabase_url or os.getenv("SUPABASE_URL") or DEFAULT_SUPABASE_URL
+    key = supabase_key or os.getenv("SUPABASE_ANON_KEY") or DEFAULT_SUPABASE_ANON_KEY
+    client: Client = create_client(url, key)
+
+    token = (bearer_token or "").strip()
+    if token:
+        user_res = client.auth.get_user(token)
+        user = getattr(user_res, "user", None)
+        if user is None:
+            raise PermissionError("Invalid or expired Supabase JWT token.")
+        client.postgrest.auth(token)
+        return client, user.id, (user.email or "").lower(), token
+
+    user_email = (email or os.getenv("SUPABASE_EMAIL") or "").strip().lower()
+    user_password = password or os.getenv("SUPABASE_PASSWORD") or ""
+    if not user_email or not user_password:
+        raise ValueError(
+            "Supabase JWT token or email/password credentials are required."
+        )
+
+    auth_res = client.auth.sign_in_with_password(
+        {"email": user_email, "password": user_password}
+    )
+    user = auth_res.user
+    session = auth_res.session
+    if user is None or session is None:
+        raise RuntimeError("Supabase sign-in failed.")
+    return client, user.id, (user.email or user_email).lower(), session.access_token
+
+
 def fetch_real_user_snapshot(
     email: str | None = None,
     password: str | None = None,
     supabase_url: str | None = None,
     supabase_key: str | None = None,
+    bearer_token: str | None = None,
 ) -> RealUserSnapshot:
-    url = supabase_url or os.getenv("SUPABASE_URL") or DEFAULT_SUPABASE_URL
-    key = supabase_key or os.getenv("SUPABASE_ANON_KEY") or DEFAULT_SUPABASE_ANON_KEY
-    user_email = (email or os.getenv("SUPABASE_EMAIL") or "").strip().lower()
-    user_password = password or os.getenv("SUPABASE_PASSWORD") or ""
-
-    if not user_email or not user_password:
-        raise ValueError(
-            "SUPABASE_EMAIL and SUPABASE_PASSWORD are required to load your real data."
-        )
-
-    client: Client = create_client(url, key)
-    auth_res = client.auth.sign_in_with_password(
-        {"email": user_email, "password": user_password}
+    client, uid, user_email, _ = authenticate_user(
+        bearer_token=bearer_token,
+        email=email,
+        password=password,
+        supabase_url=supabase_url,
+        supabase_key=supabase_key,
     )
-    user = auth_res.user
-    if user is None:
-        raise RuntimeError("Supabase sign-in failed.")
-
-    uid = user.id
     accounts = (
         client.table("accounts")
         .select("*")

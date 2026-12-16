@@ -332,6 +332,53 @@ class LedgerDao {
     });
   }
 
+  static const _genericPayees = {
+    'unknown',
+    'upi',
+    'gpay',
+    'google pay',
+    'phonepe',
+    'paytm',
+    'cred',
+    'bhim',
+    'bank',
+  };
+
+  bool _hasCrossSourceMatch(
+    List<Transaction> candidates,
+    String incomingPayee, {
+    String? incomingUpiVpa,
+  }) {
+    if (candidates.isEmpty) return false;
+    final normIn = incomingPayee.trim().toLowerCase();
+    final normInVpa = incomingUpiVpa?.trim().toLowerCase();
+    final inTokens = normIn
+        .split(RegExp(r'[^a-z0-9]+'))
+        .where((s) => s.length >= 3)
+        .toSet();
+    final inGeneric = normIn.isEmpty || _genericPayees.contains(normIn);
+
+    for (final c in candidates) {
+      final normCandVpa = c.upiVpa?.trim().toLowerCase();
+      if (normInVpa != null &&
+          normInVpa.isNotEmpty &&
+          normCandVpa != null &&
+          normCandVpa == normInVpa) {
+        return true;
+      }
+      final normCand = c.payee.trim().toLowerCase();
+      final candGeneric = normCand.isEmpty || _genericPayees.contains(normCand);
+      if (inGeneric || candGeneric) return true;
+      if (normIn.contains(normCand) || normCand.contains(normIn)) return true;
+      final candTokens = normCand
+          .split(RegExp(r'[^a-z0-9]+'))
+          .where((s) => s.length >= 3)
+          .toSet();
+      if (inTokens.intersection(candTokens).isNotEmpty) return true;
+    }
+    return false;
+  }
+
   int _transactionBalanceDelta(Transaction txn) {
     if (txn.type == 'debit') return -txn.amountPaise;
     if (txn.type == 'credit') return txn.amountPaise;
@@ -871,21 +918,24 @@ class LedgerDao {
           .getSingleOrNull();
       if (existingTxn != null) return false;
 
-      // Cross-source dedupe: if GPay notification logged the same amount+type within +-3 min, skip duplicate
+      // Cross-source dedupe: if GPay/UPI notification logged the same amount+type within +-3 min
+      // with compatible payee, skip duplicate (prevents merging two distinct payees).
       final windowStart = timestamp.subtract(const Duration(minutes: 3));
       final windowEnd = timestamp.add(const Duration(minutes: 3));
       final recentSame = await (db.select(db.transactions)
             ..where(
               (t) =>
                   t.isDeleted.equals(false) &
-                  t.source.equals('gpay') &
+                  t.source.isIn(['gpay', 'upi_notif']) &
                   t.type.equals(type) &
                   t.amountPaise.equals(amountPaise) &
                   t.timestamp.isBiggerOrEqualValue(windowStart) &
                   t.timestamp.isSmallerOrEqualValue(windowEnd),
             ))
-          .getSingleOrNull();
-      if (recentSame != null) return false;
+          .get();
+      if (_hasCrossSourceMatch(recentSame, payee, incomingUpiVpa: upiVpa)) {
+        return false;
+      }
 
       // Match account by last4 (and prefer bankName if multiple share last4)
       final activeAccounts = await (db.select(db.accounts)
@@ -1061,7 +1111,8 @@ class LedgerDao {
           .getSingleOrNull();
       if (existingTxn != null) return false;
 
-      // Cross-source dedupe: if Bank SMS already recorded same amount+type within +-3 min, skip
+      // Cross-source dedupe: if Bank SMS (or earlier notif) already recorded same
+      // amount+type+compatible payee within +-3 min, skip duplicate.
       final windowStart = timestamp.subtract(const Duration(minutes: 3));
       final windowEnd = timestamp.add(const Duration(minutes: 3));
       final recentSms = await (db.select(db.transactions)
@@ -1073,8 +1124,10 @@ class LedgerDao {
                   t.timestamp.isBiggerOrEqualValue(windowStart) &
                   t.timestamp.isSmallerOrEqualValue(windowEnd),
             ))
-          .getSingleOrNull();
-      if (recentSms != null) return false;
+          .get();
+      if (_hasCrossSourceMatch(recentSms, payee, incomingUpiVpa: upiVpa)) {
+        return false;
+      }
 
       final settings = await (db.select(db.userSettings)
             ..where((s) => s.id.equals('default')))

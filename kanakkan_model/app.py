@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
+from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import joblib
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
@@ -17,7 +20,7 @@ from cfo_engine import (
     forecast_goal,
     forecast_wealth_comparison,
 )
-from supabase_loader import fetch_real_user_snapshot
+from supabase_loader import authenticate_user, fetch_real_user_snapshot
 from train import build_feature_text, get_user_artifact_paths, train_and_verify
 
 app = FastAPI(title="Kanakkan CFO", version="1.0.0")
@@ -56,16 +59,50 @@ class WealthPayload(BaseModel):
     available_for_units: float = 10000.0
 
 
-def _require_credentials(payload: AuthPayload) -> tuple[str | None, str | None]:
-    email = (payload.email or "").strip()
-    password = payload.password or ""
+_RATE_LOCK = threading.Lock()
+_RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
+
+
+def _check_rate_limit(scope: str, key: str, max_calls: int, window_sec: int = 60) -> None:
+    now = time.monotonic()
+    bucket_key = f"{scope}:{key}"
+    with _RATE_LOCK:
+        q = _RATE_BUCKETS[bucket_key]
+        while q and now - q[0] > window_sec:
+            q.popleft()
+        if len(q) >= max_calls:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many requests. Please wait a minute and try again.",
+            )
+        q.append(now)
+
+
+def _extract_bearer(authorization: str | None) -> str | None:
+    if not authorization:
+        return None
+    parts = authorization.strip().split(" ", 1)
+    if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
+        return parts[1].strip()
+    return None
+
+
+def _require_auth_inputs(
+    payload: AuthPayload | None, authorization: str | None
+) -> tuple[str | None, str | None, str | None]:
+    bearer = _extract_bearer(authorization)
+    if bearer:
+        return bearer, None, None
+    email = (payload.email if payload else None) or ""
+    password = (payload.password if payload else None) or ""
+    email = email.strip()
     if email and password:
-        return email, password
+        return None, email, password
     if os.getenv("ALLOW_ENV_CREDS", "").lower() == "true":
-        return None, None
+        return None, None, None
     raise HTTPException(
         status_code=401,
-        detail="Supabase email and password are required.",
+        detail="Authorization Bearer JWT or Supabase email/password required.",
     )
 
 
@@ -74,33 +111,63 @@ def health() -> dict[str, str]:
     return {"status": "ok", "service": "kanakkan-cfo"}
 
 
-@app.post("/api/scorecard")
-def get_scorecard(payload: AuthPayload) -> dict[str, Any]:
-    email, password = _require_credentials(payload)
+@app.post("/api/auth/login")
+def api_login(payload: AuthPayload, request: Request) -> dict[str, Any]:
+    _check_rate_limit("login", request.client.host if request.client else "anon", 15)
+    bearer, email, password = _require_auth_inputs(payload, None)
     try:
-        snap = fetch_real_user_snapshot(email=email, password=password)
+        _, uid, user_email, token = authenticate_user(
+            bearer_token=bearer, email=email, password=password
+        )
+        return {"access_token": token, "user_id": uid, "email": user_email}
     except Exception as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
-    _, scorecard_path = get_user_artifact_paths(snap.user_id)
+
+
+@app.post("/api/scorecard")
+def get_scorecard(
+    payload: AuthPayload | None = None,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    bearer, email, password = _require_auth_inputs(payload, authorization)
+    try:
+        _, uid, _, _ = authenticate_user(
+            bearer_token=bearer, email=email, password=password
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    _, scorecard_path = get_user_artifact_paths(uid)
     if scorecard_path.exists():
         return json.loads(scorecard_path.read_text(encoding="utf-8"))
     return {"status": "not_trained", "rows": [], "accuracy_pct": None}
 
 
 @app.post("/api/train")
-def api_train(payload: AuthPayload) -> dict[str, Any]:
-    email, password = _require_credentials(payload)
+def api_train(
+    request: Request,
+    payload: AuthPayload | None = None,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _check_rate_limit("train", request.client.host if request.client else "anon", 10)
+    bearer, email, password = _require_auth_inputs(payload, authorization)
     try:
-        return train_and_verify(email=email, password=password)
+        return train_and_verify(email=email, password=password, bearer_token=bearer)
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/snapshot")
-def api_snapshot(payload: AuthPayload) -> dict[str, Any]:
-    email, password = _require_credentials(payload)
+def api_snapshot(
+    payload: AuthPayload | None = None,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    bearer, email, password = _require_auth_inputs(payload, authorization)
     try:
-        snap = fetch_real_user_snapshot(email=email, password=password)
+        snap = fetch_real_user_snapshot(
+            email=email, password=password, bearer_token=bearer
+        )
         total_balance_inr = round(
             sum(int(a.get("balance_paise", 0)) for a in snap.accounts) / 100.0, 2
         )
@@ -131,15 +198,22 @@ def api_snapshot(payload: AuthPayload) -> dict[str, Any]:
 
 
 @app.post("/api/predict")
-def api_predict(payload: PredictPayload) -> dict[str, Any]:
-    email, password = _require_credentials(
-        AuthPayload(email=payload.email, password=payload.password)
+def api_predict(
+    payload: PredictPayload,
+    request: Request,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _check_rate_limit("predict", request.client.host if request.client else "anon", 60)
+    bearer, email, password = _require_auth_inputs(
+        AuthPayload(email=payload.email, password=payload.password), authorization
     )
     try:
-        snap = fetch_real_user_snapshot(email=email, password=password)
+        _, uid, _, _ = authenticate_user(
+            bearer_token=bearer, email=email, password=password
+        )
     except Exception as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
-    model_path, _ = get_user_artifact_paths(snap.user_id)
+    model_path, _ = get_user_artifact_paths(uid)
     if not model_path.exists():
         raise HTTPException(
             status_code=400,
@@ -214,11 +288,16 @@ _KNOWN_FEATURES = [
 
 
 @app.post("/api/monitor")
-def api_monitor(payload: AuthPayload) -> dict[str, Any]:
+def api_monitor(
+    payload: AuthPayload | None = None,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
     """Strictly read-only health, feature-usage & balance audit endpoint."""
-    email, password = _require_credentials(payload)
+    bearer, email, password = _require_auth_inputs(payload, authorization)
     try:
-        snap = fetch_real_user_snapshot(email=email, password=password)
+        snap = fetch_real_user_snapshot(
+            email=email, password=password, bearer_token=bearer
+        )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -530,19 +609,40 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       tbl.classList.add('hidden');
       return;
     }
-    sum.innerHTML = `<span class="pill">Accuracy: ${d.accuracy_pct}% (${d.matched_count}/${d.tested_count})</span> &nbsp; ${d.evaluation_method} • Real tagged debits: ${d.tagged_debits_count}`;
+    const f1 = d.macro_f1_pct != null ? ` • Macro F1: ${d.macro_f1_pct}%` : '';
+    sum.innerHTML = `<span class="pill">Accuracy: ${d.accuracy_pct}% (${d.matched_count}/${d.tested_count})${f1}</span> &nbsp; ${d.evaluation_method} • Real tagged debits: ${d.tagged_debits_count}`;
     tbl.classList.remove('hidden');
     for (const r of d.rows) {
       tbody.innerHTML += `<tr><td>${r.payee}</td><td>₹${r.amount_inr}</td><td>${r.actual}</td><td>${r.predicted}</td><td>${r.confidence_pct}%</td><td class="${r.match ? 'ok' : 'bad'}">${r.match ? '✓' : '✗'}</td></tr>`;
     }
   }
+  let authJwt = null;
+  function authHeaders() {
+    const h = {'Content-Type': 'application/json'};
+    if (authJwt) h['Authorization'] = 'Bearer ' + authJwt;
+    return h;
+  }
+  async function ensureAuth() {
+    if (authJwt) return true;
+    const c = creds();
+    if (!c.email && !hasEnv) throw new Error('Enter Supabase email and password.');
+    const res = await fetch('/api/auth/login', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(c)
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.detail || 'Login failed');
+    authJwt = d.access_token;
+    return true;
+  }
   async function syncAndTrain() {
     const st = document.getElementById('syncStatus');
-    st.textContent = 'Syncing from Supabase & training on real data...';
+    st.textContent = 'Signing in & training on real Supabase data...';
     try {
+      authJwt = null;
+      await ensureAuth();
       const [trRes, snRes] = await Promise.all([
-        fetch('/api/train', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(creds()) }),
-        fetch('/api/snapshot', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(creds()) })
+        fetch('/api/train', { method:'POST', headers: authHeaders(), body: JSON.stringify({}) }),
+        fetch('/api/snapshot', { method:'POST', headers: authHeaders(), body: JSON.stringify({}) })
       ]);
       const tr = await trRes.json();
       const sn = await snRes.json();
@@ -564,10 +664,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   }
   async function testPredict() {
     const out = document.getElementById('predResult');
+    try { await ensureAuth(); } catch (e) { out.innerHTML = `<span class="bad">${e.message}</span>`; return; }
     const res = await fetch('/api/predict', {
-      method:'POST', headers:{'Content-Type':'application/json'},
+      method:'POST', headers: authHeaders(),
       body: JSON.stringify({
-        ...creds(),
         payee: document.getElementById('pPayee').value,
         amount_inr: Number(document.getElementById('pAmt').value || 0),
         hour: Number(document.getElementById('pHour').value || 12)
@@ -628,8 +728,12 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     catch (_) { return ts; }
   }
   async function loadMonitor() {
+    try { await ensureAuth(); } catch (e) {
+      document.getElementById('monSyncMeta').innerHTML = `<span class="bad">${e.message}</span>`;
+      return;
+    }
     const res = await fetch('/api/monitor', {
-      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(creds())
+      method: 'POST', headers: authHeaders(), body: JSON.stringify({})
     });
     const d = await res.json();
     if (!res.ok) {

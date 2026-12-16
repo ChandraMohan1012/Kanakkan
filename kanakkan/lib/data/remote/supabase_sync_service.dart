@@ -489,7 +489,7 @@ class SupabaseSyncService {
     String userId,
   ) async {
     final nowUtc = DateTime.now().toUtc().toIso8601String();
-    final pendingUsage = FeatureUsageTracker.instance.drainPending();
+    final pendingUsage = await FeatureUsageTracker.instance.drainPendingAsync();
 
     if (pendingUsage.isNotEmpty) {
       try {
@@ -520,7 +520,7 @@ class SupabaseSyncService {
             },
         ]);
       } catch (_) {
-        FeatureUsageTracker.instance.restorePending(pendingUsage);
+        await FeatureUsageTracker.instance.restorePendingAsync(pendingUsage);
       }
     }
 
