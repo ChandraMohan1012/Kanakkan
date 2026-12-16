@@ -1,100 +1,141 @@
-import 'package:flutter/material.dart';
-import '../../core/widgets/kanakkan_app_bar.dart';
-import '../../core/widgets/kanakkan_bottom_nav.dart';
-import '../../data/local/app_database.dart';
-import '../../data/local/daos/bank_dao.dart';
-import '../../data/local/daos/transaction_dao.dart';
-import '../../sms/unreadable_store.dart';
-import '../analytics/screens/analytics_screen.dart';
-import '../goals/screens/goals_screen.dart';
-import '../home/screens/home_dashboard_screen.dart';
-import '../recurring/screens/recurring_screen.dart';
-import '../settings/screens/profile_settings_screen.dart';
-import '../spends/screens/manual_cash_spend_sheet.dart';
-import '../spends/screens/spends_screen.dart';
+import 'dart:async';
 
-class AppShell extends StatefulWidget {
-  final AppDatabase db;
-  final BankDao bankDao;
-  final TransactionDao transactionDao;
-  final UnreadableStore unreadableStore;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
 
-  const AppShell({
-    super.key,
-    required this.db,
-    required this.bankDao,
-    required this.transactionDao,
-    required this.unreadableStore,
-  });
+import '../../data/remote/feature_usage_tracker.dart';
+import '../../providers/ledger_providers.dart';
+import '../home/home_screen.dart';
+import '../regulars/regulars_screen.dart';
+import '../settings/settings_screen.dart';
+import '../spends/spends_screen.dart';
+import '../transactions/add_transaction_sheet.dart';
+
+class AppShell extends ConsumerStatefulWidget {
+  const AppShell({super.key});
 
   @override
-  State<AppShell> createState() => _AppShellState();
+  ConsumerState<AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends State<AppShell> {
+class _AppShellState extends ConsumerState<AppShell>
+    with WidgetsBindingObserver {
   int _currentIndex = 0;
+  Timer? _syncDebounce;
 
-  void _onTabTapped(int index) {
-    setState(() {
-      _currentIndex = index;
-    });
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    FeatureUsageTracker.instance.record('home');
+    _initSmsBridge();
+    _triggerAutoSync();
+  }
+
+  @override
+  void dispose() {
+    _syncDebounce?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _initSmsBridge();
+      _triggerAutoSync();
+    } else if (state == AppLifecycleState.paused) {
+      _triggerAutoSync();
+    }
+  }
+
+  Future<void> _initSmsBridge() async {
+    final bridge = ref.read(smsBridgeProvider);
+    // Always start realtime listener so GPay/PhonePe notifications work even without SMS permission
+    bridge.startRealtimeListener();
+    final granted = await bridge.checkPermissions();
+    if (granted) {
+      final settings =
+          await ref.read(ledgerDaoProvider).watchSettings().first;
+      await bridge.scanInbox(
+        minTimestamp: settings?.trackingStartAt ?? DateTime.now(),
+      );
+    }
+  }
+
+  void _scheduleDebouncedSync() {
+    _syncDebounce?.cancel();
+    _syncDebounce = Timer(const Duration(seconds: 3), _triggerAutoSync);
+  }
+
+  Future<void> _triggerAutoSync() async {
+    if (!mounted) return;
+    await ref.read(supabaseSyncProvider).tryBackgroundSync();
   }
 
   @override
   Widget build(BuildContext context) {
-    final List<Widget> pages = [
-      HomeDashboardScreen(
-        db: widget.db,
-        bankDao: widget.bankDao,
-        transactionDao: widget.transactionDao,
-        onNavigateToSpends: () => _onTabTapped(1),
-        onNavigateToRecurring: () => _onTabTapped(2),
-        onAddSpendTap: () => ManualCashSpendSheet.show(
-          context,
-          db: widget.db,
-          transactionDao: widget.transactionDao,
-        ),
-      ),
-      SpendsScreen(
-        db: widget.db,
-        transactionDao: widget.transactionDao,
-      ),
-      RecurringScreen(
-        db: widget.db,
-      ),
-      AnalyticsScreen(
-        db: widget.db,
-      ),
-      GoalsScreen(
-        db: widget.db,
-      ),
-    ];
-
-    final pageTitles = ['Kanakkan', 'Spends', 'Recurring', 'Analytics', 'Goals'];
+    // Auto-sync whenever local profile, accounts, cycles, transactions, rules, or bills change
+    ref.listen(userSettingsProvider, (_, _) => _scheduleDebouncedSync());
+    ref.listen(accountsProvider, (_, _) => _scheduleDebouncedSync());
+    ref.listen(activeCycleProvider, (_, _) => _scheduleDebouncedSync());
+    ref.listen(allTransactionsProvider, (_, _) => _scheduleDebouncedSync());
+    ref.listen(payeeRulesProvider, (_, _) => _scheduleDebouncedSync());
+    ref.listen(recurringBillsProvider, (_, _) => _scheduleDebouncedSync());
+    ref.listen(pendingFriendLoansProvider, (_, _) => _scheduleDebouncedSync());
+    ref.listen(categoriesProvider, (_, _) => _scheduleDebouncedSync());
 
     return Scaffold(
-      appBar: KanakkanAppBar(
-        title: pageTitles[_currentIndex],
-        onProfileTap: () {
-          Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (_) => ProfileSettingsScreen(
-                db: widget.db,
-                bankDao: widget.bankDao,
-                unreadableStore: widget.unreadableStore,
-              ),
-            ),
-          );
-        },
-      ),
       body: IndexedStack(
         index: _currentIndex,
-        children: pages,
+        children: [
+          HomeScreen(
+            onOpenSpends: () => setState(() => _currentIndex = 1),
+          ),
+          const SpendsScreen(),
+          const RegularsScreen(),
+          const SettingsScreen(),
+        ],
       ),
-      bottomNavigationBar: KanakkanBottomNav(
-        currentIndex: _currentIndex,
-        onTap: _onTabTapped,
+      floatingActionButton: _currentIndex <= 1
+          ? FloatingActionButton(
+              onPressed: () {
+                FeatureUsageTracker.instance.record('add_manual');
+                AddTransactionSheet.show(context);
+              },
+              child: const Icon(Icons.add_rounded),
+            )
+          : null,
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _currentIndex,
+        onDestinationSelected: (index) {
+          const tabNames = ['home', 'spends', 'regulars', 'settings'];
+          if (index >= 0 && index < tabNames.length) {
+            FeatureUsageTracker.instance.record(tabNames[index]);
+          }
+          setState(() => _currentIndex = index);
+        },
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.home_outlined),
+            selectedIcon: Icon(Icons.home_rounded),
+            label: 'Home',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.receipt_long_outlined),
+            selectedIcon: Icon(Icons.receipt_long_rounded),
+            label: 'Spends',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.autorenew_rounded),
+            label: 'Regulars',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.settings_outlined),
+            selectedIcon: Icon(Icons.settings_rounded),
+            label: 'Settings',
+          ),
+        ],
       ),
     );
   }

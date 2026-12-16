@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import joblib
@@ -172,6 +172,144 @@ def api_forecast_wealth(payload: WealthPayload) -> dict[str, Any]:
     return {"wealth": wealth, "live_benchmarks": live}
 
 
+_KNOWN_FEATURES = [
+    "home",
+    "spends",
+    "regulars",
+    "settings",
+    "add_manual",
+    "tag_sheet",
+    "merge_txn",
+    "group_split",
+]
+
+
+@app.post("/api/monitor")
+def api_monitor(payload: AuthPayload) -> dict[str, Any]:
+    """Strictly read-only health, feature-usage & balance audit endpoint."""
+    try:
+        snap = fetch_real_user_snapshot(
+            email=payload.email, password=payload.password
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # 1. Background & parser health (hint only)
+    health = snap.capture_health or {}
+    parsed_count = int(health.get("parsed_count") or 0)
+    unreadable_count = int(health.get("unreadable_count") or 0)
+    total_auto = parsed_count + unreadable_count
+    parse_success_pct = (
+        round((parsed_count / total_auto) * 100.0, 1) if total_auto > 0 else None
+    )
+
+    # 2. Feature usage across last 7 / 14 / 30 local IST days
+    ist_today = (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).date()
+    cutoff_7 = (ist_today - timedelta(days=6)).isoformat()
+    cutoff_14 = (ist_today - timedelta(days=13)).isoformat()
+    cutoff_30 = (ist_today - timedelta(days=29)).isoformat()
+
+    usage_7: dict[str, int] = {}
+    usage_14: dict[str, int] = {}
+    usage_30: dict[str, int] = {}
+    for row in snap.feature_usage_daily:
+        d = str(row.get("local_date") or "")
+        fn = str(row.get("feature_name") or "")
+        c = int(row.get("tap_count") or 0)
+        if not fn or c <= 0:
+            continue
+        if d >= cutoff_30:
+            usage_30[fn] = usage_30.get(fn, 0) + c
+        if d >= cutoff_14:
+            usage_14[fn] = usage_14.get(fn, 0) + c
+        if d >= cutoff_7:
+            usage_7[fn] = usage_7.get(fn, 0) + c
+
+    all_features = sorted(set(_KNOWN_FEATURES) | set(usage_30.keys()))
+    feature_rows = [
+        {
+            "feature": fn,
+            "taps_7d": usage_7.get(fn, 0),
+            "taps_14d": usage_14.get(fn, 0),
+            "taps_30d": usage_30.get(fn, 0),
+            "unused_14d": usage_14.get(fn, 0) == 0,
+        }
+        for fn in all_features
+    ]
+
+    # 3. Data-based feature activity (free signal from existing tables)
+    src_counts: dict[str, int] = {}
+    untagged_debits = 0
+    for t in snap.transactions:
+        src = str(t.get("source") or "unknown")
+        src_counts[src] = src_counts.get(src, 0) + 1
+        if t.get("type") == "debit" and not t.get("bucket"):
+            untagged_debits += 1
+
+    # Possible duplicate scan (same amount + payee within 5 mins)
+    possible_dups: list[dict[str, Any]] = []
+    sorted_txns = sorted(
+        snap.transactions, key=lambda x: str(x.get("timestamp") or ""), reverse=True
+    )
+    for i in range(len(sorted_txns) - 1):
+        a, b = sorted_txns[i], sorted_txns[i + 1]
+        if a.get("amount_paise") == b.get("amount_paise") and (
+            (a.get("payee") or "").strip().lower()
+            == (b.get("payee") or "").strip().lower()
+        ):
+            try:
+                ta = datetime.fromisoformat(str(a["timestamp"]).replace("Z", "+00:00"))
+                tb = datetime.fromisoformat(str(b["timestamp"]).replace("Z", "+00:00"))
+                if abs((ta - tb).total_seconds()) <= 300:
+                    possible_dups.append(
+                        {
+                            "payee": a.get("payee"),
+                            "amount_inr": round(int(a.get("amount_paise", 0)) / 100.0, 2),
+                            "timestamp": a.get("timestamp"),
+                        }
+                    )
+            except Exception:
+                pass
+
+    accounts_summary = [
+        {
+            "name": a.get("name"),
+            "is_cash": bool(a.get("is_cash")),
+            "balance_inr": round(int(a.get("balance_paise", 0)) / 100.0, 2),
+        }
+        for a in snap.accounts
+    ]
+
+    return {
+        "read_only": True,
+        "last_synced_at": health.get("last_synced_at"),
+        "capture_health": {
+            "sms_permission_granted": health.get("sms_permission_granted"),
+            "notif_listener_enabled": health.get("notif_listener_enabled"),
+            "last_listener_bound_at": health.get("last_listener_bound_at"),
+            "last_sms_parsed_at": health.get("last_sms_parsed_at"),
+            "last_upi_parsed_at": health.get("last_upi_parsed_at"),
+            "parsed_count": parsed_count,
+            "unreadable_count": unreadable_count,
+            "parse_success_pct": parse_success_pct,
+            "hint_note": "Hint only: missing heartbeat can mean killed listener, offline phone, or zero transactions.",
+        },
+        "feature_usage": feature_rows,
+        "data_activity": {
+            "transactions_by_source": src_counts,
+            "payee_rules_count": len(snap.payee_rules),
+            "recurring_bills_count": len(snap.recurring_bills),
+            "friend_loans_count": len(snap.friend_loans),
+        },
+        "audit": {
+            "accounts": accounts_summary,
+            "untagged_debits": untagged_debits,
+            "possible_duplicates": possible_dups[:10],
+            "stale_note": "Cloud snapshot only. Check last_synced_at before treating any difference as drift; edit only on phone.",
+        },
+    }
+
+
 @app.get("/", response_class=HTMLResponse)
 def index() -> str:
     has_env_creds = bool(os.getenv("SUPABASE_EMAIL") and os.getenv("SUPABASE_PASSWORD"))
@@ -248,6 +386,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   <div class="tabs">
     <div id="tabBtn1" class="tab active" onclick="switchTab(1)">ML Scorecard & Test</div>
     <div id="tabBtn2" class="tab" onclick="switchTab(2)">CFO: Buy a Goal ⇄ Grow Wealth</div>
+    <div id="tabBtn3" class="tab" onclick="switchTab(3)">Monitor & Audit (Read-Only)</div>
   </div>
 
   <div id="tab1">
@@ -309,6 +448,27 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       <div id="wealthOut" style="margin-top:12px;"></div>
     </div>
   </div>
+
+  <div id="tab3" class="hidden">
+    <div class="card">
+      <div class="row" style="justify-content:space-between; align-items:center;">
+        <div>
+          <h3>Capture & Sync Health (Read-Only)</h3>
+          <div id="monSyncMeta" class="muted">Click "Sync & Train Real Data" or Refresh to inspect cloud state.</div>
+        </div>
+        <button class="secondary" onclick="loadMonitor()">Refresh Monitor</button>
+      </div>
+      <div id="monHealth" style="margin-top:10px;"></div>
+    </div>
+    <div class="card">
+      <h3>Feature Usage (Local IST Days: Used vs Unused)</h3>
+      <div id="monUsage" class="muted">No data loaded yet.</div>
+    </div>
+    <div class="card">
+      <h3>Cloud Balance & Data Audit (Read-Only)</h3>
+      <div id="monAudit" class="muted">No data loaded yet.</div>
+    </div>
+  </div>
 </div>
 
 <script>
@@ -321,8 +481,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   function switchTab(n) {
     document.getElementById('tab1').classList.toggle('hidden', n !== 1);
     document.getElementById('tab2').classList.toggle('hidden', n !== 2);
+    document.getElementById('tab3').classList.toggle('hidden', n !== 3);
     document.getElementById('tabBtn1').classList.toggle('active', n === 1);
     document.getElementById('tabBtn2').classList.toggle('active', n === 2);
+    document.getElementById('tabBtn3').classList.toggle('active', n === 3);
   }
   function switchCfoMode(n) {
     document.getElementById('cfoGoal').classList.toggle('hidden', n !== 1);
@@ -367,6 +529,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         if (sn.allocated_saving_inr > 0) document.getElementById('gSaved').value = sn.allocated_saving_inr;
         if (sn.total_balance_inr > 0) document.getElementById('wAvail').value = sn.total_balance_inr;
       }
+      loadMonitor();
     } catch (e) {
       st.textContent = 'Error: ' + e.message;
     }
@@ -429,6 +592,52 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       html += `<div class="muted">${d.live_benchmarks.disclaimer}</div>`;
     }
     document.getElementById('wealthOut').innerHTML = html;
+  }
+  function fmtTs(ts) {
+    if (!ts) return 'Never / Not synced yet';
+    try { return new Date(ts).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST'; }
+    catch (_) { return ts; }
+  }
+  async function loadMonitor() {
+    const res = await fetch('/api/monitor', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(creds())
+    });
+    const d = await res.json();
+    if (!res.ok) {
+      document.getElementById('monSyncMeta').innerHTML = `<span class="bad">${d.detail || 'Monitor error'}</span>`;
+      return;
+    }
+    document.getElementById('monSyncMeta').innerHTML = `Last synced from phone: <b>${fmtTs(d.last_synced_at)}</b> • <span class="muted">${d.audit.stale_note}</span>`;
+    const h = d.capture_health;
+    document.getElementById('monHealth').innerHTML = `
+      <div class="row">
+        <div class="col"><span class="pill">SMS Perm: ${h.sms_permission_granted ? 'ON' : 'OFF/Unknown'}</span></div>
+        <div class="col"><span class="pill">Notif Listener: ${h.notif_listener_enabled ? 'ON' : 'OFF/Unknown'}</span></div>
+        <div class="col"><span class="pill">Parser Success: ${h.parse_success_pct !== null ? h.parse_success_pct + '%' : 'N/A'} (${h.parsed_count}/${h.parsed_count + h.unreadable_count})</span></div>
+      </div>
+      <div class="muted" style="margin-top:8px;">Listener bound: ${fmtTs(h.last_listener_bound_at)} • Last SMS parsed: ${fmtTs(h.last_sms_parsed_at)} • Last UPI notif: ${fmtTs(h.last_upi_parsed_at)}</div>
+      <div class="muted" style="margin-top:4px;">${h.hint_note}</div>`;
+
+    let uHtml = `<table><thead><tr><th>Feature</th><th>7 Days</th><th>14 Days</th><th>30 Days</th><th>Status</th></tr></thead><tbody>`;
+    for (const f of d.feature_usage) {
+      uHtml += `<tr><td>${f.feature}</td><td>${f.taps_7d}</td><td>${f.taps_14d}</td><td>${f.taps_30d}</td><td class="${f.unused_14d ? 'bad' : 'ok'}">${f.unused_14d ? 'Unused 14d' : 'Active'}</td></tr>`;
+    }
+    uHtml += `</tbody></table>`;
+    const da = d.data_activity;
+    uHtml += `<div class="muted" style="margin-top:8px;">Data activity → Sources: ${JSON.stringify(da.transactions_by_source)} • Rules: ${da.payee_rules_count} • Bills: ${da.recurring_bills_count} • Friend Loans: ${da.friend_loans_count}</div>`;
+    document.getElementById('monUsage').innerHTML = uHtml;
+
+    const au = d.audit;
+    let aHtml = `<table><thead><tr><th>Account</th><th>Type</th><th>Cloud Balance</th></tr></thead><tbody>`;
+    for (const a of au.accounts) {
+      aHtml += `<tr><td>${a.name}</td><td>${a.is_cash ? 'Cash' : 'Bank'}</td><td><b>₹${a.balance_inr.toLocaleString('en-IN')}</b></td></tr>`;
+    }
+    aHtml += `</tbody></table>`;
+    aHtml += `<div style="margin-top:8px;">Untagged debits: <b>${au.untagged_debits}</b> • Possible duplicates (≤5m): <b>${au.possible_duplicates.length}</b></div>`;
+    for (const dup of au.possible_duplicates) {
+      aHtml += `<div class="muted">• ${dup.payee} ₹${dup.amount_inr} (${fmtTs(dup.timestamp)})</div>`;
+    }
+    document.getElementById('monAudit').innerHTML = aHtml;
   }
   fetch('/api/scorecard').then(r => r.json()).then(renderScorecard);
 </script>

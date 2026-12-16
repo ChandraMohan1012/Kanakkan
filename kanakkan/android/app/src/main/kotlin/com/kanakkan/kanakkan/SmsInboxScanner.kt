@@ -3,67 +3,54 @@ package com.kanakkan.kanakkan
 import android.content.Context
 import android.provider.Telephony
 
-class SmsInboxScanner {
+object SmsInboxScanner {
 
-    companion object {
-        fun scanInbox(
-            context: Context,
-            sinceTimestamp: Long? = null,
-            limit: Int = 300
-        ): List<Map<String, Any>> {
-            val messages = mutableListOf<Map<String, Any>>()
-            val contentResolver = context.contentResolver
+    /// Queries recent inbox SMS and returns them in chronological order (oldest-first)
+    /// so running balances and reconciliation are computed accurately.
+    fun scanInbox(context: Context, limit: Int = 200, daysBack: Int = 60): List<Map<String, Any>> {
+        val result = mutableListOf<Map<String, Any>>()
+        val cutoffMillis = System.currentTimeMillis() - (daysBack.toLong() * 24L * 60L * 60L * 1000L)
 
-            val projection = arrayOf(
-                Telephony.Sms.ADDRESS,
-                Telephony.Sms.BODY,
-                Telephony.Sms.DATE
+        val projection = arrayOf(
+            Telephony.Sms.ADDRESS,
+            Telephony.Sms.BODY,
+            Telephony.Sms.DATE
+        )
+        val selection = "${Telephony.Sms.DATE} >= ?"
+        val selectionArgs = arrayOf(cutoffMillis.toString())
+        val sortOrder = "${Telephony.Sms.DATE} DESC"
+
+        try {
+            val cursor = context.contentResolver.query(
+                Telephony.Sms.Inbox.CONTENT_URI,
+                projection,
+                selection,
+                selectionArgs,
+                sortOrder
             )
 
-            var selection: String? = null
-            var selectionArgs: Array<String>? = null
+            cursor?.use {
+                val addressIdx = it.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
+                val bodyIdx = it.getColumnIndexOrThrow(Telephony.Sms.BODY)
+                val dateIdx = it.getColumnIndexOrThrow(Telephony.Sms.DATE)
 
-            if (sinceTimestamp != null && sinceTimestamp > 0) {
-                selection = "${Telephony.Sms.DATE} > ?"
-                selectionArgs = arrayOf(sinceTimestamp.toString())
-            }
-
-            val sortOrder = "${Telephony.Sms.DATE} DESC LIMIT $limit"
-
-            try {
-                val cursor = contentResolver.query(
-                    Telephony.Sms.Inbox.CONTENT_URI,
-                    projection,
-                    selection,
-                    selectionArgs,
-                    sortOrder
-                )
-
-                cursor?.use {
-                    val addressIdx = it.getColumnIndex(Telephony.Sms.ADDRESS)
-                    val bodyIdx = it.getColumnIndex(Telephony.Sms.BODY)
-                    val dateIdx = it.getColumnIndex(Telephony.Sms.DATE)
-
-                    while (it.moveToNext()) {
-                        val sender = if (addressIdx != -1) it.getString(addressIdx) ?: "UNKNOWN" else "UNKNOWN"
-                        val body = if (bodyIdx != -1) it.getString(bodyIdx) ?: "" else ""
-                        val timestamp = if (dateIdx != -1) it.getLong(dateIdx) else 0L
-
-                        messages.add(
-                            mapOf(
-                                "sender" to sender,
-                                "body" to body,
-                                "timestamp" to timestamp
-                            )
+                while (it.moveToNext() && result.size < limit) {
+                    val sender = it.getString(addressIdx) ?: ""
+                    val body = it.getString(bodyIdx) ?: ""
+                    val timestamp = it.getLong(dateIdx)
+                    result.add(
+                        mapOf(
+                            "sender" to sender,
+                            "body" to body,
+                            "timestamp" to timestamp
                         )
-                    }
+                    )
                 }
-            } catch (e: Exception) {
-                e.printStackTrace()
             }
-
-            return messages
+        } catch (_: Exception) {
+            return emptyList()
         }
+
+        return result.reversed()
     }
 }
-

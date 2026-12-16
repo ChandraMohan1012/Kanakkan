@@ -1,64 +1,58 @@
 import 'package:intl/intl.dart';
 
-/// Utilities for Indian Rupee currency handling in Kanakkan.
-/// All monetary values in the database are strictly stored as integers in **paise**
-/// (1 Rupee = 100 paise) to prevent floating-point rounding errors.
 class CurrencyUtils {
-  /// Converts a string representation of Rupees (e.g. "12,600.50", "40", "INR 1,250")
-  /// into an exact integer representing **paise**.
-  static int parseRupeesToPaise(String amountStr) {
-    if (amountStr.trim().isEmpty) return 0;
+  CurrencyUtils._();
 
-    // Remove any currency prefixes, commas, and whitespace
-    final cleaned = amountStr
-        .replaceAll(RegExp(r'(INR|Rs\.?|₹|\s|,)+', caseSensitive: false), '')
-        .trim();
+  static final NumberFormat _inFormatWithDecimals = NumberFormat.currency(
+    locale: 'en_IN',
+    symbol: '',
+    decimalDigits: 2,
+  );
 
-    if (cleaned.isEmpty) return 0;
+  static final NumberFormat _inFormatWhole = NumberFormat.currency(
+    locale: 'en_IN',
+    symbol: '',
+    decimalDigits: 0,
+  );
 
-    final parts = cleaned.split('.');
-    final rupees = int.tryParse(parts[0]) ?? 0;
-    var paise = 0;
+  static final RegExp _sanitizeRegex = RegExp(r'[^0-9.-]');
 
-    if (parts.length > 1) {
-      final decimalPart = parts[1];
-      if (decimalPart.length == 1) {
-        paise = (int.tryParse(decimalPart) ?? 0) * 10;
-      } else if (decimalPart.length >= 2) {
-        paise = int.tryParse(decimalPart.substring(0, 2)) ?? 0;
-      }
+  /// Parses a rupee string (e.g. "1,250.50", "-100.50") to integer paise.
+  static int parseRupeesToPaise(String input) {
+    final cleaned = input.replaceAll(_sanitizeRegex, '').trim();
+    if (cleaned.isEmpty || cleaned == '-' || cleaned == '.') return 0;
+
+    final isNegative = cleaned.startsWith('-');
+    final unsigned = isNegative ? cleaned.substring(1) : cleaned;
+    final parts = unsigned.split('.');
+
+    final rupees = int.tryParse(parts[0].isEmpty ? '0' : parts[0]) ?? 0;
+    int paise = 0;
+    if (parts.length > 1 && parts[1].isNotEmpty) {
+      final frac = parts[1].padRight(2, '0').substring(0, 2);
+      paise = int.tryParse(frac) ?? 0;
     }
 
-    return (rupees * 100) + paise;
+    final total = (rupees * 100) + paise;
+    return isNegative ? -total : total;
   }
 
-  /// Formats paise into Indian localized currency string (e.g. `₹1,25,000` or `₹40.50`).
+  /// Formats integer paise to INR string with Indian digit grouping.
   static String formatPaise(
     int paise, {
     bool includeSymbol = true,
     bool showDecimals = false,
-    String symbol = '₹',
   }) {
     final isNegative = paise < 0;
     final absPaise = paise.abs();
-    final rupees = absPaise ~/ 100;
-    final remainingPaise = absPaise % 100;
+    final value = absPaise / 100.0;
 
-    // Format integer rupees according to Indian numbering system (Lakhs & Crores)
-    final indianFormat = NumberFormat.currency(
-      locale: 'en_IN',
-      symbol: '',
-      decimalDigits: 0,
-    );
-    final formattedRupees = indianFormat.format(rupees).trim();
+    final formatted = showDecimals
+        ? _inFormatWithDecimals.format(value).trim()
+        : _inFormatWhole.format(value.round()).trim();
 
-    final prefix = isNegative ? '-$symbol' : (includeSymbol ? symbol : '');
-
-    if (showDecimals || remainingPaise > 0) {
-      final paddedPaise = remainingPaise.toString().padLeft(2, '0');
-      return '$prefix$formattedRupees.$paddedPaise';
-    }
-
-    return '$prefix$formattedRupees';
+    final symbol = includeSymbol ? '₹' : '';
+    final sign = isNegative ? '-' : '';
+    return '$sign$symbol$formatted';
   }
 }

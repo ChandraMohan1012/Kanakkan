@@ -1,56 +1,59 @@
 import 'dart:async';
-import 'package:drift/drift.dart';
+
 import 'package:flutter/services.dart';
 
-import '../data/local/app_database.dart';
-import '../data/local/daos/bank_dao.dart';
-import '../data/local/daos/transaction_dao.dart';
-import 'parser.dart';
-import 'unreadable_store.dart';
+import '../data/local/daos/ledger_dao.dart';
+import 'dedupe_engine.dart';
+import 'sms_parser.dart';
+import 'upi_notification_parser.dart';
 
 class RawSmsMessage {
   final String sender;
   final String body;
-  final DateTime receivedAt;
+  final DateTime timestamp;
 
   const RawSmsMessage({
     required this.sender,
     required this.body,
-    required this.receivedAt,
+    required this.timestamp,
   });
 
   factory RawSmsMessage.fromMap(Map<dynamic, dynamic> map) {
-    final sender = (map['sender'] as String?) ?? 'UNKNOWN';
-    final body = (map['body'] as String?) ?? '';
-    final timestampMillis = (map['timestamp'] as num?)?.toInt() ?? 0;
-    final receivedAt = timestampMillis > 0
-        ? DateTime.fromMillisecondsSinceEpoch(timestampMillis)
-        : DateTime.now();
-
+    final tsMillis = (map['timestamp'] as num?)?.toInt();
     return RawSmsMessage(
-      sender: sender,
-      body: body,
-      receivedAt: receivedAt,
+      sender: (map['sender'] as String?) ?? '',
+      body: (map['body'] as String?) ?? '',
+      timestamp: tsMillis != null
+          ? DateTime.fromMillisecondsSinceEpoch(tsMillis)
+          : DateTime.now(),
     );
   }
 }
 
-class SmsProcessingResult {
-  final bool isProcessed;
-  final bool isDuplicate;
-  final bool isIgnored;
-  final bool isUnreadable;
-  final Transaction? insertedTransaction;
-  final BalanceReconciliationResult? balanceResult;
+class RawUpiNotification {
+  final String packageName;
+  final String title;
+  final String text;
+  final DateTime timestamp;
 
-  const SmsProcessingResult({
-    required this.isProcessed,
-    this.isDuplicate = false,
-    this.isIgnored = false,
-    this.isUnreadable = false,
-    this.insertedTransaction,
-    this.balanceResult,
+  const RawUpiNotification({
+    required this.packageName,
+    required this.title,
+    required this.text,
+    required this.timestamp,
   });
+
+  factory RawUpiNotification.fromMap(Map<dynamic, dynamic> map) {
+    final tsMillis = (map['timestamp'] as num?)?.toInt();
+    return RawUpiNotification(
+      packageName: (map['packageName'] as String?) ?? '',
+      title: (map['title'] as String?) ?? '',
+      text: (map['text'] as String?) ?? '',
+      timestamp: tsMillis != null
+          ? DateTime.fromMillisecondsSinceEpoch(tsMillis)
+          : DateTime.now(),
+    );
+  }
 }
 
 class SmsBridgeService {
@@ -58,230 +61,257 @@ class SmsBridgeService {
       MethodChannel('com.kanakkan/sms_methods');
   static const EventChannel _eventChannel =
       EventChannel('com.kanakkan/sms_stream');
+  static const EventChannel _upiNotifChannel =
+      EventChannel('com.kanakkan/upi_notif_stream');
 
   final SmsParser parser;
-  final AppDatabase db;
-  final BankDao bankDao;
-  final TransactionDao transactionDao;
-  final UnreadableStore unreadableStore;
+  final LedgerDao dao;
 
   StreamSubscription<dynamic>? _subscription;
+  StreamSubscription<dynamic>? _upiNotifSubscription;
+  Future<void> _serialQueue = Future.value();
 
   SmsBridgeService({
     required this.parser,
-    required this.db,
-    required this.bankDao,
-    required this.transactionDao,
-    required this.unreadableStore,
+    required this.dao,
   });
 
-  /// Check SMS permissions
   Future<bool> checkPermissions() async {
     try {
-      final bool granted =
-          await _methodChannel.invokeMethod('checkPermissions') ?? false;
-      return granted;
-    } catch (_) {
+      final result = await _methodChannel.invokeMethod<bool>('checkPermissions');
+      return result ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
       return false;
     }
   }
 
-  /// Request SMS permissions
+  static Future<
+      ({
+        bool smsGranted,
+        bool notifEnabled,
+        DateTime? lastListenerBoundAt,
+      })> readNativeCaptureHealth() async {
+    bool smsGranted = false;
+    bool notifEnabled = false;
+    DateTime? lastBoundAt;
+    try {
+      smsGranted =
+          (await _methodChannel.invokeMethod<bool>('checkPermissions')) ??
+              false;
+      final res = await _methodChannel
+          .invokeMapMethod<String, dynamic>('getCaptureHealthNative');
+      if (res != null) {
+        notifEnabled = (res['notifAccess'] as bool?) ?? false;
+        final boundMs = (res['lastListenerBoundAt'] as num?)?.toInt() ?? 0;
+        if (boundMs > 0) {
+          lastBoundAt = DateTime.fromMillisecondsSinceEpoch(boundMs);
+        }
+      }
+    } on MissingPluginException {
+      // Desktop / test environment without Android channel
+    } catch (_) {
+      // Ignore native channel errors
+    }
+    return (
+      smsGranted: smsGranted,
+      notifEnabled: notifEnabled,
+      lastListenerBoundAt: lastBoundAt,
+    );
+  }
+
   Future<bool> requestPermissions() async {
     try {
-      final bool granted =
-          await _methodChannel.invokeMethod('requestPermissions') ?? false;
-      return granted;
-    } catch (_) {
+      final result =
+          await _methodChannel.invokeMethod<bool>('requestPermissions');
+      return result ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
       return false;
     }
   }
 
-  /// Start listening to incoming real-time SMS
-  void startRealtimeListener({
-    void Function(SmsProcessingResult result)? onProcessed,
-  }) {
-    _subscription?.cancel();
-    _subscription = _eventChannel.receiveBroadcastStream().listen(
-      (dynamic event) async {
-        if (event is Map) {
-          final rawSms = RawSmsMessage.fromMap(event);
-          final result = await processIncomingSms(rawSms);
-          if (onProcessed != null) {
-            onProcessed(result);
-          }
-        }
-      },
-      onError: (dynamic error) {
-        // Stream error handling
-      },
-    );
+  Future<bool> checkNotificationAccess() async {
+    try {
+      final result =
+          await _methodChannel.invokeMethod<bool>('checkNotificationAccess');
+      return result ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
   }
 
-  /// Stop real-time listener
-  void stopRealtimeListener() {
-    _subscription?.cancel();
+  Future<void> openNotificationSettings() async {
+    try {
+      await _methodChannel.invokeMethod<bool>('openNotificationSettings');
+    } on MissingPluginException {
+      // Non-Android platform
+    } on PlatformException {
+      // Ignore
+    }
+  }
+
+  void startRealtimeListener() {
+    if (_subscription == null) {
+      try {
+        _subscription = _eventChannel.receiveBroadcastStream().listen(
+          (dynamic event) {
+            if (event is Map) {
+              final msg = RawSmsMessage.fromMap(event);
+              _enqueue(() => processIncomingSms(msg));
+            }
+          },
+          onError: (_) {},
+        );
+      } on MissingPluginException {
+        // Non-Android platform
+      }
+    }
+
+    if (_upiNotifSubscription == null) {
+      try {
+        _upiNotifSubscription = _upiNotifChannel.receiveBroadcastStream().listen(
+          (dynamic event) {
+            if (event is Map) {
+              final notif = RawUpiNotification.fromMap(event);
+              _enqueue(() => processIncomingUpiNotification(notif));
+            }
+          },
+          onError: (_) {},
+        );
+      } on MissingPluginException {
+        // Non-Android platform
+      }
+    }
+  }
+
+  Future<void> stopRealtimeListener() async {
+    await _subscription?.cancel();
     _subscription = null;
+    await _upiNotifSubscription?.cancel();
+    _upiNotifSubscription = null;
   }
 
-  /// Rescan SMS inbox for missed messages on app open
-  Future<List<SmsProcessingResult>> scanInbox({
-    DateTime? since,
-    int limit = 300,
+  Future<int> scanInbox({
+    int limit = 200,
+    int daysBack = 60,
+    DateTime? minTimestamp,
   }) async {
     try {
-      final sinceTimestamp = since?.millisecondsSinceEpoch;
-      final dynamic rawList = await _methodChannel.invokeMethod('scanInbox', {
-        'sinceTimestamp': sinceTimestamp,
-        'limit': limit,
-      });
+      final rawList = await _methodChannel.invokeMethod<List<dynamic>>(
+        'scanInbox',
+        {'limit': limit, 'daysBack': daysBack},
+      );
+      if (rawList == null || rawList.isEmpty) return 0;
 
-      if (rawList is! List) return [];
-
-      final results = <SmsProcessingResult>[];
+      int imported = 0;
       for (final item in rawList) {
         if (item is Map) {
-          final rawSms = RawSmsMessage.fromMap(item);
-          final result = await processIncomingSms(rawSms);
-          results.add(result);
+          final msg = RawSmsMessage.fromMap(item);
+          if (minTimestamp != null && msg.timestamp.isBefore(minTimestamp)) {
+            continue;
+          }
+          final inserted = await _enqueue(() => processIncomingSms(msg));
+          if (inserted) imported++;
         }
       }
-      return results;
-    } catch (_) {
-      return [];
+      return imported;
+    } on MissingPluginException {
+      return 0;
+    } on PlatformException {
+      return 0;
     }
   }
 
-  /// Ingestion Pipeline: Parse -> Deduplicate -> Reconcile -> Persist
-  Future<SmsProcessingResult> processIncomingSms(RawSmsMessage raw) async {
-    final parseResult = parser.parse(
-      sender: raw.sender,
-      rawBody: raw.body,
-      receivedAt: raw.receivedAt,
-    );
-
-    if (parseResult.isIgnoredOtpOrPromo) {
-      return const SmsProcessingResult(
-        isProcessed: false,
-        isIgnored: true,
-      );
-    }
-
-    if (!parseResult.isSuccess || parseResult.transaction == null) {
-      // Quarantine to unreadable store
-      unreadableStore.recordUnreadable(
-        sender: raw.sender,
-        body: raw.body,
-        receivedAt: raw.receivedAt,
-        failureReason: parseResult.unreadableReason ?? 'No matching template',
-      );
-      return const SmsProcessingResult(
-        isProcessed: false,
-        isUnreadable: true,
-      );
-    }
-
-    final parsedTxn = parseResult.transaction!;
-
-    // 1. Deduplication Check
-    final dedupeHash = parsedTxn.upiRef.isNotEmpty
-        ? parsedTxn.primaryDedupeHash
-        : parsedTxn.fallbackDedupeHash;
-
-    final alreadyExists = await transactionDao.hasTransactionWithHash(dedupeHash);
-    if (alreadyExists) {
-      return const SmsProcessingResult(
-        isProcessed: false,
-        isDuplicate: true,
-      );
-    }
-
-    // 2. Resolve or Auto-create Account
-    Account? account = await bankDao.getAccountByLast4(parsedTxn.accountDigits);
-    if (account == null) {
-      final newAccountId = 'acc_${parsedTxn.accountDigits}';
-      await bankDao.upsertAccount(
-        AccountsCompanion(
-          id: Value(newAccountId),
-          bankName: Value(parsedTxn.bankName),
-          last4Digits: Value(parsedTxn.accountDigits),
-          runningBalancePaise: Value(parsedTxn.balancePaise ?? 0),
-        ),
-      );
-      account = await bankDao.getAccountById(newAccountId);
-    }
-
-    final accountId = account!.id;
-
-    // 3. Balance Reconciliation Check
-    final balanceResult = await transactionDao.reconcileBalance(
-      accountId: accountId,
-      amountPaise: parsedTxn.amountPaise,
-      txnType: parsedTxn.txnType.name,
-      reportedBalancePaise: parsedTxn.balancePaise,
-    );
-
-    // 4. Payee Rule Matching & Categorization
-    final payeeMatch = await _matchPayee(parsedTxn.payee);
-
-    // 5. Build Transaction Entity
-    final txnId = 'txn_${DateTime.now().microsecondsSinceEpoch}';
-    final txnCompanion = TransactionsCompanion(
-      id: Value(txnId),
-      accountId: Value(accountId),
-      amountPaise: Value(parsedTxn.amountPaise),
-      txnType: Value(parsedTxn.txnType.name),
-      classification: Value(payeeMatch?.classification ?? 'need'),
-      categoryId: Value(payeeMatch?.categoryId),
-      payeeId: Value(payeeMatch?.payeeId),
-      payeeName: Value(parsedTxn.payee),
-      balanceAfterPaise: Value(parsedTxn.balancePaise),
-      timestamp: Value(parsedTxn.effectiveDate),
-      receivedAt: Value(parsedTxn.receivedDate),
-      rawSmsBody: Value(raw.body),
-      dedupeHash: Value(dedupeHash),
-      upiRef: Value(parsedTxn.upiRef.isNotEmpty ? parsedTxn.upiRef : null),
-      isFlagged: Value(parsedTxn.isDateFlagged),
-      flagReason: Value(parsedTxn.isDateFlagged
-          ? 'SMS date mismatched with phone received time'
-          : null),
-      tagStatus: Value(payeeMatch != null ? 'confirmed' : 'untagged'),
-    );
-
-    final inserted = await transactionDao.insertTransactionSafe(txnCompanion);
-
-    return SmsProcessingResult(
-      isProcessed: true,
-      insertedTransaction: inserted,
-      balanceResult: balanceResult,
-    );
-  }
-
-  Future<_PayeeMatch?> _matchPayee(String rawPayeeName) async {
-    final clean = rawPayeeName.trim().toLowerCase();
-    final allPayees = await db.select(db.payees).get();
-
-    for (final p in allPayees) {
-      if (p.name.toLowerCase() == clean || p.cleanedName.toLowerCase() == clean) {
-        return _PayeeMatch(
-          payeeId: p.id,
-          categoryId: p.defaultCategoryId,
-          classification: p.defaultClassification ?? 'need',
-        );
+  Future<T> _enqueue<T>(Future<T> Function() task) {
+    final completer = Completer<T>();
+    _serialQueue = _serialQueue.then((_) async {
+      try {
+        completer.complete(await task());
+      } catch (e, st) {
+        completer.completeError(e, st);
       }
-    }
-    return null;
+    });
+    return completer.future;
   }
-}
 
-class _PayeeMatch {
-  final String payeeId;
-  final String? categoryId;
-  final String classification;
+  /// Parses and persists a single SMS. Returns true if a new transaction was saved.
+  Future<bool> processIncomingSms(RawSmsMessage sms) async {
+    final result = parser.parse(
+      sender: sms.sender,
+      body: sms.body,
+      receivedAt: sms.timestamp,
+    );
 
-  _PayeeMatch({
-    required this.payeeId,
-    this.categoryId,
-    required this.classification,
-  });
+    if (result.status == SmsParseStatus.ignored) {
+      return false;
+    }
+
+    if (result.status == SmsParseStatus.unreadable ||
+        result.transaction == null) {
+      await dao.saveUnreadableSms(
+        sender: sms.sender,
+        body: sms.body,
+        receivedAt: sms.timestamp,
+      );
+      return false;
+    }
+
+    final txn = result.transaction!;
+    final hash = DedupeEngine.computeHash(
+      type: txn.type,
+      amountPaise: txn.amountPaise,
+      last4: txn.last4 ?? '0000',
+      timestamp: txn.timestamp,
+      payee: txn.payee,
+      upiRef: txn.upiRef,
+    );
+
+    return dao.recordSmsTransaction(
+      bankName: txn.bankName,
+      type: txn.type,
+      amountPaise: txn.amountPaise,
+      payee: txn.payee,
+      timestamp: txn.timestamp,
+      rawSms: sms.body,
+      dedupeHash: hash,
+      last4: txn.last4,
+      upiVpa: txn.upiVpa,
+      reportedBalancePaise: txn.balancePaise,
+      isAtmWithdrawal: txn.isAtmWithdrawal,
+    );
+  }
+
+  /// Parses and persists a GPay/PhonePe/Paytm notification when no bank SMS arrived.
+  Future<bool> processIncomingUpiNotification(RawUpiNotification notif) async {
+    final parsed = UpiNotificationParser.parse(
+      packageName: notif.packageName,
+      title: notif.title,
+      text: notif.text,
+      timestamp: notif.timestamp,
+    );
+    if (parsed == null) return false;
+
+    final hash = DedupeEngine.computeHash(
+      type: parsed.type,
+      amountPaise: parsed.amountPaise,
+      last4: 'gpay',
+      timestamp: parsed.timestamp,
+      payee: parsed.payee,
+    );
+
+    return dao.recordUpiNotificationTransaction(
+      appName: parsed.appName,
+      type: parsed.type,
+      amountPaise: parsed.amountPaise,
+      payee: parsed.payee,
+      timestamp: parsed.timestamp,
+      dedupeHash: hash,
+      upiVpa: parsed.upiVpa,
+    );
+  }
 }

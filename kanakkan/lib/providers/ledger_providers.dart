@@ -1,0 +1,99 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../data/local/app_database.dart';
+import '../data/local/daos/ledger_dao.dart';
+import '../data/remote/supabase_sync_service.dart';
+import '../logic/cycle_analytics.dart';
+import '../sms/sms_bridge_service.dart';
+import '../sms/sms_parser.dart';
+
+final databaseProvider = Provider<AppDatabase>((ref) {
+  final db = AppDatabase();
+  ref.onDispose(db.close);
+  return db;
+});
+
+final ledgerDaoProvider = Provider<LedgerDao>((ref) {
+  return LedgerDao(ref.watch(databaseProvider));
+});
+
+final userSettingsProvider = StreamProvider<UserSetting?>((ref) {
+  return ref.watch(ledgerDaoProvider).watchSettings();
+});
+
+final accountsProvider = StreamProvider<List<Account>>((ref) {
+  return ref.watch(ledgerDaoProvider).watchAccounts();
+});
+
+final activeCycleProvider = StreamProvider<SalaryCycle?>((ref) {
+  return ref.watch(ledgerDaoProvider).watchActiveCycle();
+});
+
+final recentTransactionsProvider = StreamProvider<List<Transaction>>((ref) {
+  return ref.watch(ledgerDaoProvider).watchRecentTransactions();
+});
+
+final allTransactionsProvider = StreamProvider<List<Transaction>>((ref) {
+  return ref.watch(ledgerDaoProvider).watchAllTransactions();
+});
+
+final categoriesProvider = StreamProvider<List<Category>>((ref) {
+  return ref.watch(ledgerDaoProvider).watchCategories();
+});
+
+final payeeRulesProvider = StreamProvider<List<PayeeRule>>((ref) {
+  return ref.watch(ledgerDaoProvider).watchPayeeRules();
+});
+
+final recurringBillsProvider = StreamProvider<List<RecurringBill>>((ref) {
+  return ref.watch(ledgerDaoProvider).watchRecurringBills();
+});
+
+final pendingUnreadableSmsProvider = StreamProvider<List<UnreadableSm>>((ref) {
+  return ref.watch(ledgerDaoProvider).watchPendingUnreadableSms();
+});
+
+final pendingFriendLoansProvider = StreamProvider<List<FriendLoan>>((ref) {
+  return ref.watch(ledgerDaoProvider).watchPendingFriendLoans();
+});
+
+final smsBridgeProvider = Provider<SmsBridgeService>((ref) {
+  final bridge = SmsBridgeService(
+    parser: SmsParser(),
+    dao: ref.watch(ledgerDaoProvider),
+  );
+  ref.onDispose(bridge.stopRealtimeListener);
+  return bridge;
+});
+
+final supabaseSyncProvider = Provider<SupabaseSyncService>((ref) {
+  return SupabaseSyncService(dao: ref.watch(ledgerDaoProvider));
+});
+
+final totalBalancePaiseProvider = Provider<int>((ref) {
+  final accounts = ref.watch(accountsProvider).asData?.value ?? const [];
+  return accounts.fold(0, (sum, account) => sum + account.balancePaise);
+});
+
+final cycleSummaryProvider = Provider<CycleSummary?>((ref) {
+  final cycle = ref.watch(activeCycleProvider).asData?.value;
+  if (cycle == null) return null;
+
+  final transactions =
+      ref.watch(allTransactionsProvider).asData?.value ?? const [];
+  final bills = ref.watch(recurringBillsProvider).asData?.value ?? const [];
+  final totalBalancePaise = ref.watch(totalBalancePaiseProvider);
+
+  return CycleAnalytics.computeCycleSummary(
+    cycle: cycle,
+    transactions: transactions,
+    recurringBills: bills,
+    totalAvailableBalancePaise: totalBalancePaise,
+  );
+});
+
+final frequentHabitsProvider = Provider<List<HabitSpendSummary>>((ref) {
+  final transactions =
+      ref.watch(allTransactionsProvider).asData?.value ?? const [];
+  return CycleAnalytics.computeFrequentHabits(transactions);
+});

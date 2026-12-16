@@ -1,86 +1,101 @@
 package com.kanakkan.kanakkan
 
 import android.Manifest
+import android.content.ComponentName
+import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
-import androidx.annotation.NonNull
+import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
-import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
+    companion object {
+        private const val METHOD_CHANNEL = "com.kanakkan/sms_methods"
+        private const val EVENT_CHANNEL = "com.kanakkan/sms_stream"
+        private const val UPI_NOTIF_EVENT_CHANNEL = "com.kanakkan/upi_notif_stream"
+        private const val SMS_PERMISSION_REQUEST_CODE = 1001
+    }
 
-    private val METHOD_CHANNEL = "com.kanakkan/sms_methods"
-    private val EVENT_CHANNEL = "com.kanakkan/sms_stream"
-    private val PERMISSION_REQUEST_CODE = 1001
     private var pendingPermissionResult: MethodChannel.Result? = null
+    private val ioExecutor = Executors.newSingleThreadExecutor()
 
-    override fun configureFlutterEngine(@NonNull flutterEngine: FlutterEngine) {
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
-        // MethodChannel for commands
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL).setMethodCallHandler { call, result ->
-            when (call.method) {
-                "checkPermissions" -> {
-                    val readGranted = ContextCompat.checkSelfPermission(
-                        this,
-                        Manifest.permission.READ_SMS
-                    ) == PackageManager.PERMISSION_GRANTED
-
-                    val receiveGranted = ContextCompat.checkSelfPermission(
-                        this,
-                        Manifest.permission.RECEIVE_SMS
-                    ) == PackageManager.PERMISSION_GRANTED
-
-                    result.success(readGranted && receiveGranted)
-                }
-
-                "requestPermissions" -> {
-                    val permissionsToRequest = mutableListOf(
-                        Manifest.permission.READ_SMS,
-                        Manifest.permission.RECEIVE_SMS
-                    )
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        permissionsToRequest.add(Manifest.permission.POST_NOTIFICATIONS)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "checkPermissions" -> {
+                        result.success(hasSmsPermissions())
                     }
-
-                    pendingPermissionResult = result
-                    ActivityCompat.requestPermissions(
-                        this,
-                        permissionsToRequest.toTypedArray(),
-                        PERMISSION_REQUEST_CODE
-                    )
+                    "requestPermissions" -> {
+                        if (hasSmsPermissions()) {
+                            result.success(true)
+                        } else {
+                            pendingPermissionResult?.error(
+                                "CANCELLED",
+                                "Superseded by a new permission request",
+                                null
+                            )
+                            pendingPermissionResult = result
+                            ActivityCompat.requestPermissions(
+                                this,
+                                arrayOf(
+                                    Manifest.permission.READ_SMS,
+                                    Manifest.permission.RECEIVE_SMS
+                                ),
+                                SMS_PERMISSION_REQUEST_CODE
+                            )
+                        }
+                    }
+                    "scanInbox" -> {
+                        if (!hasSmsPermissions()) {
+                            result.success(emptyList<Map<String, Any>>())
+                        } else {
+                            val limit = call.argument<Int>("limit") ?: 200
+                            val daysBack = call.argument<Int>("daysBack") ?: 60
+                            ioExecutor.execute {
+                                val messages = SmsInboxScanner.scanInbox(
+                                    applicationContext,
+                                    limit,
+                                    daysBack
+                                )
+                                runOnUiThread { result.success(messages) }
+                            }
+                        }
+                    }
+                    "checkNotificationAccess" -> {
+                        result.success(isNotificationServiceEnabled())
+                    }
+                    "openNotificationSettings" -> {
+                        startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                        result.success(true)
+                    }
+                    "getCaptureHealthNative" -> {
+                        result.success(
+                            mapOf(
+                                "notifAccess" to isNotificationServiceEnabled(),
+                                "lastListenerBoundAt" to UpiNotificationListener.getLastListenerBoundAt(
+                                    applicationContext
+                                )
+                            )
+                        )
+                    }
+                    else -> result.notImplemented()
                 }
-
-                "scanInbox" -> {
-                    val sinceTimestamp = call.argument<Number>("sinceTimestamp")?.toLong()
-                    val limit = call.argument<Int>("limit") ?: 300
-                    val scannedList = SmsInboxScanner.scanInbox(this, sinceTimestamp, limit)
-                    result.success(scannedList)
-                }
-
-                "getPendingBackgroundSms" -> {
-                    val pendingList = SmsReceiver.getAndClearPendingSms(this)
-                    result.success(pendingList)
-                }
-
-                else -> result.notImplemented()
             }
-        }
 
-        // EventChannel for real-time incoming SMS stream
-        EventChannel(flutterEngine.dartExecutor.binaryMessenger, EVENT_CHANNEL).setStreamHandler(
-            object : EventChannel.StreamHandler {
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, EVENT_CHANNEL)
+            .setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                     SmsReceiver.eventSink = events
-
-                    // Flush any pending SMS captured while app was in background
-                    val pending = SmsReceiver.getAndClearPendingSms(this@MainActivity)
-                    for (sms in pending) {
+                    val buffered = SmsReceiver.getAndClearPendingSms(applicationContext)
+                    for (sms in buffered) {
                         events?.success(sms)
                     }
                 }
@@ -88,8 +103,41 @@ class MainActivity : FlutterActivity() {
                 override fun onCancel(arguments: Any?) {
                     SmsReceiver.eventSink = null
                 }
-            }
-        )
+            })
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, UPI_NOTIF_EVENT_CHANNEL)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    UpiNotificationListener.eventSink = events
+                    val buffered = UpiNotificationListener.getAndClearPending(applicationContext)
+                    for (item in buffered) {
+                        events?.success(item)
+                    }
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    UpiNotificationListener.eventSink = null
+                }
+            })
+    }
+
+    private fun isNotificationServiceEnabled(): Boolean {
+        val flat = Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
+            ?: return false
+        val expected = ComponentName(this, UpiNotificationListener::class.java).flattenToString()
+        return flat.split(":").any { it.equals(expected, ignoreCase = true) }
+    }
+
+    private fun hasSmsPermissions(): Boolean {
+        val readGranted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.READ_SMS
+        ) == PackageManager.PERMISSION_GRANTED
+        val receiveGranted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECEIVE_SMS
+        ) == PackageManager.PERMISSION_GRANTED
+        return readGranted && receiveGranted
     }
 
     override fun onRequestPermissionsResult(
@@ -98,10 +146,18 @@ class MainActivity : FlutterActivity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == PERMISSION_REQUEST_CODE) {
-            val allGranted = grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }
-            pendingPermissionResult?.success(allGranted)
+        if (requestCode == SMS_PERMISSION_REQUEST_CODE) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults.all { it == PackageManager.PERMISSION_GRANTED }
+            pendingPermissionResult?.success(granted)
             pendingPermissionResult = null
         }
+    }
+
+    override fun onDestroy() {
+        SmsReceiver.eventSink = null
+        UpiNotificationListener.eventSink = null
+        ioExecutor.shutdown()
+        super.onDestroy()
     }
 }

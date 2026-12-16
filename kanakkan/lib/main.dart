@@ -1,87 +1,113 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
 import 'core/theme/app_theme.dart';
-import 'data/local/app_database.dart';
-import 'data/local/daos/bank_dao.dart';
-import 'data/local/daos/transaction_dao.dart';
-import 'data/local/database_seeder.dart';
+import 'core/widgets/skeleton_widgets.dart';
+import 'data/remote/supabase_sync_service.dart';
+import 'features/onboarding/onboarding_screen.dart';
 import 'features/shell/app_shell.dart';
-import 'sms/parser.dart';
-import 'sms/sms_bridge_service.dart';
-import 'sms/unreadable_store.dart';
+import 'features/splash/kanakkan_splash_screen.dart';
+import 'providers/ledger_providers.dart';
+import 'providers/theme_provider.dart';
 
-void main() async {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-
-  // Initialize Sovereign Local SQLite Database
-  final db = AppDatabase();
-  final bankDao = BankDao(db);
-  final transactionDao = TransactionDao(db);
-  final seeder = DatabaseSeeder(db);
-  final unreadableStore = UnreadableStore();
-
-  // Seed default Canara Bank templates, categories, and settings
-  await seeder.seedInitialData();
-
-  // Load active templates into Master SMS Parser
-  final activeTemplates = await bankDao.getActiveTemplates();
-  final smsParser = SmsParser(activeTemplates: activeTemplates);
-
-  // Initialize Native SMS Bridge
-  final smsBridge = SmsBridgeService(
-    parser: smsParser,
-    db: db,
-    bankDao: bankDao,
-    transactionDao: transactionDao,
-    unreadableStore: unreadableStore,
-  );
-
-  // Check & request permissions, then listen for incoming real-time SMS
-  final hasPermission = await smsBridge.checkPermissions();
-  if (hasPermission) {
-    smsBridge.startRealtimeListener();
-    // Rescan inbox for missed messages while app was closed
-    await smsBridge.scanInbox();
+  if (SupabaseSyncService.supabaseUrl.isNotEmpty &&
+      SupabaseSyncService.supabaseAnonKey.isNotEmpty) {
+    await Supabase.initialize(
+      url: SupabaseSyncService.supabaseUrl,
+      publishableKey: SupabaseSyncService.supabaseAnonKey,
+    );
   }
-
-  runApp(
-    KanakkanApp(
-      db: db,
-      bankDao: bankDao,
-      transactionDao: transactionDao,
-      smsBridge: smsBridge,
-      unreadableStore: unreadableStore,
-    ),
-  );
+  runApp(const ProviderScope(child: KanakkanApp()));
 }
 
-class KanakkanApp extends StatelessWidget {
-  final AppDatabase db;
-  final BankDao bankDao;
-  final TransactionDao transactionDao;
-  final SmsBridgeService smsBridge;
-  final UnreadableStore unreadableStore;
-
-  const KanakkanApp({
-    super.key,
-    required this.db,
-    required this.bankDao,
-    required this.transactionDao,
-    required this.smsBridge,
-    required this.unreadableStore,
-  });
+class KanakkanApp extends ConsumerWidget {
+  const KanakkanApp({super.key});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final themeMode = ref.watch(themeModeProvider);
+
     return MaterialApp(
       title: 'Kanakkan',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
-      home: AppShell(
-        db: db,
-        bankDao: bankDao,
-        transactionDao: transactionDao,
-        unreadableStore: unreadableStore,
+      darkTheme: AppTheme.darkTheme,
+      themeMode: themeMode,
+      home: const AppGate(),
+    );
+  }
+}
+
+class AppGate extends ConsumerStatefulWidget {
+  const AppGate({super.key});
+
+  @override
+  ConsumerState<AppGate> createState() => _AppGateState();
+}
+
+class _AppGateState extends ConsumerState<AppGate> {
+  StreamSubscription<AuthState>? _authSub;
+  bool _showSplash = true;
+
+  @override
+  void initState() {
+    super.initState();
+    final sync = ref.read(supabaseSyncProvider);
+    if (sync.isConfigured) {
+      _authSub = Supabase.instance.client.auth.onAuthStateChange.listen((data) {
+        if (data.event == AuthChangeEvent.signedIn) {
+          if (mounted) {
+            Navigator.of(context, rootNavigator: true)
+                .popUntil((route) => route.isFirst);
+          }
+          sync.tryBackgroundSync();
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _authSub?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_showSplash) {
+      return KanakkanSplashScreen(
+        onAnimationComplete: () {
+          if (mounted) {
+            setState(() => _showSplash = false);
+          }
+        },
+      );
+    }
+
+    final settingsAsync = ref.watch(userSettingsProvider);
+
+    return settingsAsync.when(
+      loading: () => const HomeSkeletonScreen(),
+      error: (err, _) => Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text('Database error: $err'),
+          ),
+        ),
       ),
+      data: (settings) {
+        final completed = settings?.onboardingCompleted ?? false;
+        return AnimatedSwitcher(
+          duration: const Duration(milliseconds: 250),
+          child: completed ? const AppShell() : const OnboardingScreen(),
+        );
+      },
     );
   }
 }

@@ -1,0 +1,181 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/utils/currency_utils.dart';
+import '../../core/widgets/skeleton_widgets.dart';
+import '../../providers/ledger_providers.dart';
+import '../transactions/tag_transaction_sheet.dart';
+
+class SpendsScreen extends ConsumerStatefulWidget {
+  const SpendsScreen({super.key});
+
+  @override
+  ConsumerState<SpendsScreen> createState() => _SpendsScreenState();
+}
+
+class _SpendsScreenState extends ConsumerState<SpendsScreen> {
+  final _searchController = TextEditingController();
+  String _filter = 'all';
+  String _query = '';
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final txnsAsync = ref.watch(allTransactionsProvider);
+    final transactions = txnsAsync.asData?.value ?? const [];
+    final dateFmt = DateFormat('dd MMM, hh:mm a');
+
+    final filtered = transactions.where((t) {
+      if (_query.isNotEmpty &&
+          !t.payee.toLowerCase().contains(_query.toLowerCase())) {
+        return false;
+      }
+      switch (_filter) {
+        case 'need':
+          return t.type == 'debit' && t.bucket == 'need';
+        case 'want':
+          return t.type == 'debit' && t.bucket == 'want';
+        case 'saving':
+          return t.type == 'debit' && t.bucket == 'saving';
+        case 'untagged':
+          return t.type == 'debit' && t.bucket == null;
+        case 'income':
+          return t.type == 'credit';
+        default:
+          return true;
+      }
+    }).toList();
+
+    final filteredTotalPaise = filtered.fold<int>(0, (sum, t) {
+      if (_filter == 'income') return sum + t.amountPaise;
+      return t.type == 'debit' ? sum + t.amountPaise : sum;
+    });
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Spends Ledger')),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: TextField(
+              controller: _searchController,
+              decoration: InputDecoration(
+                hintText: 'Search payee...',
+                prefixIcon: const Icon(Icons.search_rounded),
+                suffixIcon: _query.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.clear_rounded),
+                        onPressed: () {
+                          _searchController.clear();
+                          setState(() => _query = '');
+                        },
+                      )
+                    : null,
+              ),
+              onChanged: (v) => setState(() => _query = v.trim()),
+            ),
+          ),
+          SizedBox(
+            height: 44,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              children: [
+                for (final (key, label) in const [
+                  ('all', 'All'),
+                  ('need', 'Need'),
+                  ('want', 'Want'),
+                  ('saving', 'Saving'),
+                  ('untagged', 'Untagged'),
+                  ('income', 'Income'),
+                ])
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(label),
+                      selected: _filter == key,
+                      onSelected: (_) => setState(() => _filter = key),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  '${filtered.length} entr${filtered.length == 1 ? 'y' : 'ies'}',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                Text(
+                  'Total: ${CurrencyUtils.formatPaise(filteredTotalPaise, showDecimals: true)}',
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: (txnsAsync.isLoading && !txnsAsync.hasValue)
+                ? const ListSkeletonScreen()
+                : filtered.isEmpty
+                ? Center(
+                    child: Text(
+                      'No matching transactions.',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 96),
+                    itemCount: filtered.length,
+                    itemBuilder: (context, index) {
+                      final txn = filtered[index];
+                      return Card(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        child: ListTile(
+                          onTap: () => TagTransactionSheet.show(context, txn),
+                          title: Text(
+                            txn.payee,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          subtitle: Text(
+                            '${txn.type == 'credit' ? 'INCOME' : (txn.bucket ?? 'UNTAGGED').toUpperCase()} • ${dateFmt.format(txn.timestamp)}',
+                          ),
+                          trailing: Text(
+                            CurrencyUtils.formatPaise(
+                              txn.type == 'debit'
+                                  ? -txn.amountPaise
+                                  : txn.amountPaise,
+                              showDecimals: true,
+                            ),
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: txn.type == 'credit'
+                                  ? Colors.green.shade700
+                                  : theme.colorScheme.onSurface,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}

@@ -1,0 +1,560 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/utils/currency_utils.dart';
+import '../../providers/ledger_providers.dart';
+
+class AddTransactionSheet extends ConsumerStatefulWidget {
+  const AddTransactionSheet({super.key});
+
+  static Future<void> show(BuildContext context) {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) => const AddTransactionSheet(),
+    );
+  }
+
+  @override
+  ConsumerState<AddTransactionSheet> createState() =>
+      _AddTransactionSheetState();
+}
+
+enum _EntryKind { spend, income, salary, friend }
+
+class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
+  final _formKey = GlobalKey<FormState>();
+  final _amountController = TextEditingController();
+  final _payeeController = TextEditingController();
+  final _noteController = TextEditingController();
+  late final TextEditingController _dateController;
+  late final TextEditingController _timeController;
+
+  _EntryKind _kind = _EntryKind.spend;
+  String? _selectedAccountId;
+  String _selectedBucket = 'need';
+  String? _selectedCategoryId;
+  bool _savePayeeRule = true;
+  String _friendDirection = 'lent';
+  bool _isPreAppLoan = false;
+  bool _isSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final now = DateTime.now();
+    _dateController = TextEditingController(text: _formatDate(now));
+    _timeController = TextEditingController(text: _formatTime(now));
+  }
+
+  @override
+  void dispose() {
+    _amountController.dispose();
+    _payeeController.dispose();
+    _noteController.dispose();
+    _dateController.dispose();
+    _timeController.dispose();
+    super.dispose();
+  }
+
+  String _formatDate(DateTime dt) {
+    final d = dt.day.toString().padLeft(2, '0');
+    final m = dt.month.toString().padLeft(2, '0');
+    return '$d/$m/${dt.year}';
+  }
+
+  String _formatTime(DateTime dt) {
+    final h = dt.hour.toString().padLeft(2, '0');
+    final min = dt.minute.toString().padLeft(2, '0');
+    return '$h:$min';
+  }
+
+  DateTime? _parseDate(String raw) {
+    final match =
+        RegExp(r'^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$').firstMatch(raw.trim());
+    if (match == null) return null;
+    final day = int.tryParse(match.group(1)!);
+    final month = int.tryParse(match.group(2)!);
+    final year = int.tryParse(match.group(3)!);
+    if (day == null || month == null || year == null) return null;
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    final dt = DateTime(year, month, day);
+    if (dt.year != year || dt.month != month || dt.day != day) return null;
+    return dt;
+  }
+
+  ({int hour, int minute})? _parseTime(String raw) {
+    final clean = raw.trim().toUpperCase();
+    final match =
+        RegExp(r'^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$').firstMatch(clean);
+    if (match == null) return null;
+    var hour = int.tryParse(match.group(1)!);
+    final minute = int.tryParse(match.group(2)!);
+    final period = match.group(3);
+    if (hour == null || minute == null || minute < 0 || minute > 59) {
+      return null;
+    }
+    if (period != null) {
+      if (hour < 1 || hour > 12) return null;
+      if (period == 'AM' && hour == 12) hour = 0;
+      if (period == 'PM' && hour != 12) hour += 12;
+    } else if (hour < 0 || hour > 23) {
+      return null;
+    }
+    return (hour: hour, minute: minute);
+  }
+
+  DateTime? _parseDateTime() {
+    final d = _parseDate(_dateController.text);
+    final t = _parseTime(_timeController.text);
+    if (d == null || t == null) return null;
+    return DateTime(d.year, d.month, d.day, t.hour, t.minute);
+  }
+
+  Future<void> _pickDate() async {
+    final initial = _parseDate(_dateController.text) ?? DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2020),
+      lastDate: DateTime.now().add(const Duration(days: 365)),
+    );
+    if (picked != null) {
+      _dateController.text = _formatDate(picked);
+    }
+  }
+
+  Future<void> _pickTime() async {
+    final parsed = _parseTime(_timeController.text);
+    final now = TimeOfDay.now();
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: parsed != null
+          ? TimeOfDay(hour: parsed.hour, minute: parsed.minute)
+          : now,
+    );
+    if (picked != null) {
+      final h = picked.hour.toString().padLeft(2, '0');
+      final m = picked.minute.toString().padLeft(2, '0');
+      _timeController.text = '$h:$m';
+    }
+  }
+
+  Future<void> _save() async {
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+    final accounts = ref.read(accountsProvider).asData?.value ?? const [];
+    if (accounts.isEmpty) return;
+
+    final accountId = _selectedAccountId ?? accounts.first.id;
+    final amountPaise = CurrencyUtils.parseRupeesToPaise(_amountController.text);
+    if (amountPaise <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter an amount greater than 0')),
+      );
+      return;
+    }
+
+    final txnTimestamp = _parseDateTime() ?? DateTime.now();
+
+    setState(() => _isSaving = true);
+    try {
+      final dao = ref.read(ledgerDaoProvider);
+      final activeCycle = ref.read(activeCycleProvider).asData?.value;
+
+      if (_kind == _EntryKind.salary) {
+        final nextMonth = DateTime(
+          txnTimestamp.year,
+          txnTimestamp.month + 1,
+          txnTimestamp.day,
+        );
+        await dao.startSalaryCycle(
+          salaryAmountPaise: amountPaise,
+          savingsGoalPaise: activeCycle?.savingsGoalPaise ?? 0,
+          startDate: txnTimestamp,
+          expectedEndDate: nextMonth,
+        );
+        await dao.addTransaction(
+          accountId: accountId,
+          type: 'credit',
+          amountPaise: amountPaise,
+          payee: _payeeController.text.trim().isEmpty
+              ? 'Salary'
+              : _payeeController.text.trim(),
+          note: _noteController.text,
+          source: 'manual',
+          timestamp: txnTimestamp,
+        );
+      } else if (_kind == _EntryKind.friend) {
+        await dao.addFriendLoan(
+          personName: _payeeController.text.trim(),
+          direction: _friendDirection,
+          amountPaise: amountPaise,
+          accountId: _isPreAppLoan ? null : accountId,
+          adjustAccountBalance: !_isPreAppLoan,
+          note: _noteController.text,
+          timestamp: txnTimestamp,
+        );
+      } else {
+        final isDebit = _kind == _EntryKind.spend;
+        await dao.addTransaction(
+          accountId: accountId,
+          type: isDebit ? 'debit' : 'credit',
+          amountPaise: amountPaise,
+          payee: _payeeController.text.trim(),
+          cycleId: activeCycle?.id,
+          categoryId: _selectedCategoryId,
+          bucket: isDebit ? _selectedBucket : 'income',
+          note: _noteController.text,
+          source: 'manual',
+          timestamp: txnTimestamp,
+          savePayeeRule: isDebit && _savePayeeRule,
+        );
+      }
+
+      if (mounted) Navigator.of(context).pop();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not save entry: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final accounts = ref.watch(accountsProvider).asData?.value ?? const [];
+    final categories = ref.watch(categoriesProvider).asData?.value ?? const [];
+
+    final effectiveAccountId =
+        _selectedAccountId ?? (accounts.isNotEmpty ? accounts.first.id : null);
+    final filteredCategories = _kind == _EntryKind.income
+        ? categories.where((c) => c.bucket == 'income').toList()
+        : categories.where((c) => c.bucket == _selectedBucket).toList();
+
+    return Padding(
+      padding: EdgeInsets.only(
+        left: 20,
+        right: 20,
+        top: 16,
+        bottom: MediaQuery.of(context).viewInsets.bottom + 20,
+      ),
+      child: Form(
+        key: _formKey,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Text(
+                    'Add Entry',
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final (kind, label, icon) in const [
+                      (_EntryKind.spend, 'Spend', Icons.arrow_upward_rounded),
+                      (_EntryKind.income, 'Income', Icons.arrow_downward_rounded),
+                      (_EntryKind.salary, 'Salary', Icons.payments_outlined),
+                      (_EntryKind.friend, 'Friend', Icons.handshake_outlined),
+                    ])
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          avatar: Icon(icon, size: 16),
+                          label: Text(
+                            label,
+                            maxLines: 1,
+                            softWrap: false,
+                          ),
+                          showCheckmark: false,
+                          selected: _kind == kind,
+                          onSelected: (_) {
+                            setState(() {
+                              _kind = kind;
+                              _selectedCategoryId = null;
+                              if (_kind == _EntryKind.salary &&
+                                  _payeeController.text.trim().isEmpty) {
+                                _payeeController.text = 'Monthly Salary';
+                              }
+                            });
+                          },
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _amountController,
+                autofocus: true,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(
+                  labelText: 'Amount',
+                  prefixText: '₹ ',
+                  hintText: '0.00',
+                ),
+                validator: (value) {
+                  if (CurrencyUtils.parseRupeesToPaise(value ?? '') <= 0) {
+                    return 'Enter a valid amount';
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _payeeController,
+                textCapitalization: TextCapitalization.words,
+                decoration: InputDecoration(
+                  labelText: switch (_kind) {
+                    _EntryKind.spend => 'Paid to / For',
+                    _EntryKind.friend => 'Friend Name',
+                    _ => 'Source',
+                  },
+                  hintText: switch (_kind) {
+                    _EntryKind.spend => 'e.g., Chai, Swiggy, Rent',
+                    _EntryKind.friend => 'e.g., Ravi, Karthik',
+                    _ => 'e.g., Company, Freelance',
+                  },
+                ),
+                validator: (value) {
+                  if (_kind != _EntryKind.salary &&
+                      (value == null || value.trim().isEmpty)) {
+                    return _kind == _EntryKind.friend
+                        ? 'Please enter friend name'
+                        : 'Please enter a title';
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 12),
+              if (accounts.isNotEmpty &&
+                  !(_kind == _EntryKind.friend && _isPreAppLoan))
+                DropdownButtonFormField<String>(
+                  initialValue: effectiveAccountId,
+                  decoration: const InputDecoration(labelText: 'Account'),
+                  items: accounts
+                      .map(
+                        (a) => DropdownMenuItem(
+                          value: a.id,
+                          child: Text(
+                            a.last4 != null ? '${a.name} (••${a.last4})' : a.name,
+                          ),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (val) => setState(() => _selectedAccountId = val),
+                ),
+              const SizedBox(height: 12),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    flex: 3,
+                    child: TextFormField(
+                      controller: _dateController,
+                      keyboardType: TextInputType.datetime,
+                      decoration: InputDecoration(
+                        labelText: 'Date',
+                        hintText: 'DD/MM/YYYY',
+                        suffixIcon: IconButton(
+                          icon: const Icon(Icons.calendar_today_rounded, size: 18),
+                          onPressed: _pickDate,
+                          tooltip: 'Pick date',
+                        ),
+                      ),
+                      validator: (v) {
+                        if (v == null || _parseDate(v) == null) {
+                          return 'Use DD/MM/YYYY';
+                        }
+                        return null;
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 2,
+                    child: TextFormField(
+                      controller: _timeController,
+                      keyboardType: TextInputType.datetime,
+                      decoration: InputDecoration(
+                        labelText: 'Time',
+                        hintText: 'HH:MM',
+                        suffixIcon: IconButton(
+                          icon: const Icon(Icons.schedule_rounded, size: 18),
+                          onPressed: _pickTime,
+                          tooltip: 'Pick time',
+                        ),
+                      ),
+                      validator: (v) {
+                        if (v == null || _parseTime(v) == null) {
+                          return 'Use HH:MM';
+                        }
+                        return null;
+                      },
+                    ),
+                  ),
+                ],
+              ),
+              if (_kind == _EntryKind.friend) ...[
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    ChoiceChip(
+                      label: const Text('Lent to Friend'),
+                      selected: _friendDirection == 'lent',
+                      onSelected: (_) =>
+                          setState(() => _friendDirection = 'lent'),
+                    ),
+                    const SizedBox(width: 8),
+                    ChoiceChip(
+                      label: const Text('Borrowed'),
+                      selected: _friendDirection == 'borrowed',
+                      onSelected: (_) =>
+                          setState(() => _friendDirection = 'borrowed'),
+                    ),
+                  ],
+                ),
+                CheckboxListTile(
+                  value: _isPreAppLoan,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'Given/taken earlier (don’t change current balance)',
+                  ),
+                  onChanged: (val) =>
+                      setState(() => _isPreAppLoan = val ?? false),
+                ),
+              ],
+              if (_kind == _EntryKind.spend) ...[
+                const SizedBox(height: 14),
+                Text(
+                  'Bucket',
+                  style: theme.textTheme.labelLarge,
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    for (final (key, label) in const [
+                      ('need', 'Need'),
+                      ('want', 'Want'),
+                      ('saving', 'Saving'),
+                    ])
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          label: Text(label),
+                          selected: _selectedBucket == key,
+                          onSelected: (_) {
+                            setState(() {
+                              _selectedBucket = key;
+                              _selectedCategoryId = null;
+                            });
+                          },
+                        ),
+                      ),
+                  ],
+                ),
+                if (filteredCategories.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: filteredCategories
+                        .map(
+                          (cat) => FilterChip(
+                            label: Text(cat.name),
+                            selected: _selectedCategoryId == cat.id,
+                            onSelected: (selected) {
+                              setState(() {
+                                _selectedCategoryId = selected ? cat.id : null;
+                              });
+                            },
+                          ),
+                        )
+                        .toList(),
+                  ),
+                ],
+                CheckboxListTile(
+                  value: _savePayeeRule,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Remember this payee for future entries'),
+                  onChanged: (val) =>
+                      setState(() => _savePayeeRule = val ?? true),
+                ),
+              ],
+              if (_kind == _EntryKind.income && filteredCategories.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                Text('Income Category', style: theme.textTheme.labelLarge),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: filteredCategories
+                      .map(
+                        (cat) => FilterChip(
+                          label: Text(cat.name),
+                          selected: _selectedCategoryId == cat.id,
+                          onSelected: (selected) {
+                            setState(() {
+                              _selectedCategoryId = selected ? cat.id : null;
+                            });
+                          },
+                        ),
+                      )
+                      .toList(),
+                ),
+              ],
+              const SizedBox(height: 8),
+              TextFormField(
+                controller: _noteController,
+                decoration: const InputDecoration(
+                  labelText: 'Note (optional)',
+                ),
+              ),
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed: _isSaving ? null : _save,
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 15),
+                ),
+                child: _isSaving
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Text(
+                        _kind == _EntryKind.salary
+                            ? 'Log Salary & Start Cycle'
+                            : 'Save Entry',
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

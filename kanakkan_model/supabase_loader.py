@@ -23,6 +23,11 @@ class RealUserSnapshot:
     salary_cycles: list[dict[str, Any]]
     categories: list[dict[str, Any]]
     transactions: list[dict[str, Any]]
+    payee_rules: list[dict[str, Any]]
+    recurring_bills: list[dict[str, Any]]
+    friend_loans: list[dict[str, Any]]
+    feature_usage_daily: list[dict[str, Any]]
+    capture_health: dict[str, Any] | None
 
 
 def fetch_real_user_snapshot(
@@ -88,6 +93,22 @@ def fetch_real_user_snapshot(
         or []
     )
 
+    def _safe_select(table: str, has_deleted: bool = True) -> list[dict[str, Any]]:
+        try:
+            q = client.table(table).select("*").eq("user_id", uid)
+            if has_deleted:
+                q = q.eq("is_deleted", False)
+            return q.execute().data or []
+        except Exception:
+            return []
+
+    payee_rules = _safe_select("payee_rules")
+    recurring_bills = _safe_select("recurring_bills")
+    friend_loans = _safe_select("friend_loans")
+    feature_usage_daily = _safe_select("feature_usage_daily", has_deleted=False)
+    health_rows = _safe_select("capture_health", has_deleted=False)
+    capture_health = health_rows[0] if health_rows else None
+
     return RealUserSnapshot(
         user_id=uid,
         email=user_email,
@@ -95,4 +116,9 @@ def fetch_real_user_snapshot(
         salary_cycles=cycles,
         categories=categories,
         transactions=transactions,
+        payee_rules=payee_rules,
+        recurring_bills=recurring_bills,
+        friend_loans=friend_loans,
+        feature_usage_daily=feature_usage_daily,
+        capture_health=capture_health,
     )

@@ -1,0 +1,328 @@
+================================================================================
+                 KANAKKAN - PERSONAL FINANCE & UPI LEDGER APP
+                     COMPLETE PROJECT REPORT REFERENCE
+================================================================================
+
+1. PROJECT OVERVIEW & ABSTRACT
+--------------------------------------------------------------------------------
+Kanakkan is an offline-first, privacy-focused personal finance and expense
+tracking mobile application designed specifically for Indian users. It helps
+users track daily cash expenses, multiple bank accounts, UPI payments (GPay,
+PhonePe), monthly salary budgets, recurring bills, and friend lend/borrow
+records in one unified ledger.
+
+Unlike traditional expense trackers that require manual entry for every spend,
+Kanakkan automatically captures bank transaction SMS messages, bank app push
+notifications (Canara ai1, YONO SBI, HDFC, ICICI, etc.), and UPI app
+notifications (GPay, PhonePe, Paytm, BHIM, CRED) on Android, classifies
+recurring merchants using learned rules, and calculates how much money is safe
+to spend per day until the next salary.
+
+
+2. PROBLEM STATEMENT & OBJECTIVES
+--------------------------------------------------------------------------------
+Problems in Existing Workflows:
+  - Manual expense tracking is tedious and easy to forget during daily travel
+    or small UPI payments.
+  - Indian bank SMS formats vary widely across banks (e.g., "debited" vs "Dr.",
+    3-digit vs 4-digit masked account numbers).
+  - Sometimes UPI apps (GPay / PhonePe) show a payment notification without an
+    immediate bank SMS arriving.
+  - Users often struggle to know their real safe-to-spend daily limit after
+    accounting for savings goals and upcoming bills.
+  - Money lent to or borrowed from friends distorts monthly expense totals if
+    mixed with regular Needs/Wants spending.
+
+Key Objectives:
+  - Automatic, bank-agnostic SMS, Bank App push, and UPI notification
+    transaction capture with 3-way deduplication.
+  - Offline-first local SQLite storage with optional Supabase cloud backup
+    (RLS-isolated) and multi-device restore.
+  - Accurate daily safe-to-spend and savings health projection per salary cycle.
+  - Clean separation of personal expenses (Need / Want / Saving) from Friend
+    Lend / Borrow tracking.
+  - Zero-clutter, modern Material 3 interface supporting Light and Dark themes.
+
+
+3. TECHNOLOGY STACK (HIGH-LEVEL)
+--------------------------------------------------------------------------------
+  - Frontend Framework   : Flutter (Material 3 Design System)
+  - Typography           : Plus Jakarta Sans (Headings) & Inter (Body)
+  - State Management     : Riverpod (Reactive Stream & Notifier Providers)
+  - Local Database       : SQLite via Drift (Offline-First Persistence)
+  - Cloud Backend        : Supabase (Authentication + PostgreSQL + RLS)
+  - Native Android Layer : Kotlin Platform Channels (SMS & Notification Access)
+  - Supported Platforms  : Android (Primary with Auto-Tracking), Windows / Web
+
+
+4. PROJECT STRUCTURE (MODULE & FOLDER ORGANIZATION)
+--------------------------------------------------------------------------------
+kanakkan/
+|-- android/                  -> Native Android SMS Receiver, Inbox Scanner, and
+|                                UPI & Bank App Notification Listener Service
+|-- supabase/                 -> Cloud PostgreSQL schema & Row-Level Security setup
+|-- lib/
+|   |-- main.dart             -> App entry point, Theme binding, Splash & AppGate
+|   |-- core/
+|   |   |-- theme/            -> Light & Dark Material 3 themes + Brand Fonts
+|   |   |-- utils/            -> Currency formatting (Paise to Rupees) &
+|   |   |                        Levenshtein fuzzy payee matching
+|   |   |-- widgets/          -> Reusable Skeleton loading screen components
+|   |-- data/
+|   |   |-- local/            -> SQLite database tables, migrations & DAO queries
+|   |   |-- remote/           -> Supabase Auth & Last-Write-Wins Cloud Sync
+|   |-- logic/                -> Salary cycle analytics, Safe/Day & Habit engine
+|   |-- providers/            -> Riverpod state providers & ThemeMode persistence
+|   |-- sms/                  -> Bank SMS parser, UPI/Bank notification parser,
+|   |                            Deduplication engine & Android bridge service
+|   |-- features/
+|       |-- splash/           -> 3D Rupee/UPI fly-through & Flat 2D Splash Screen
+|       |-- onboarding/       -> Cloud-first Sign In / Create Account & Setup
+|       |-- shell/            -> Bottom navigation shell & auto-sync triggers
+|       |-- home/             -> Dashboard, Balance, Salary & Friends cards
+|       |-- insights/         -> Spending Insights (Donut, 10-Day Bar, Forecast,
+|       |                        Weekly Summary, Fuel/Streak & What-If Simulator)
+|       |-- spends/           -> Full transaction ledger with Search & Filters
+|       |-- regulars/         -> Habits, Payee Payment History, Bills & Loans
+|       |-- transactions/     -> Manual entry, Tagging, Merge, Group Split & Delete
+|       |-- cycles/           -> Monthly Salary & Savings Goal configuration
+|       |-- settings/         -> Profile, Linked Accounts, Auto-Tracking, Theme,
+|                                Custom Categories, Unrecognized SMS & Cloud Sync
+|-- test/                     -> Unit & integration tests for parsers & analytics
+
+
+5. SYSTEM ARCHITECTURE (PLAIN-TEXT DIAGRAM)
+--------------------------------------------------------------------------------
+  +-----------------------------------------------------------------------+
+  |                         NATIVE ANDROID LAYER                          |
+  |  [SMS Inbox & Real-Time Receiver]  [Bank & UPI App Notif Listener]    |
+  +-----------------------------------+-----------------------------------+
+                                      |
+                                      v
+  +-----------------------------------------------------------------------+
+  |                    PARSING & INTELLIGENCE LAYER                       |
+  |  [Bank SMS Parser] + [Bank/UPI Notif Parser] -> [3-Way Dedupe Engine] |
+  |                                              -> [Learned Rules +      |
+  |                                                  Levenshtein Match]   |
+  +-----------------------------------+-----------------------------------+
+                                      |
+              +-----------------------+-----------------------+
+              v (Parsed)                                      v (Unparseable)
+  +------------------------+                      +-----------------------+
+  |   SQLite Local DB      |                      |   Unrecognized SMS    |
+  | (Offline-First Drift)  |                      |     Review Queue      |
+  +-----------+------------+                      +-----------------------+
+              |
+              v
+  +-----------------------------------------------------------------------+
+  |                     STATE & BUSINESS LOGIC LAYER                      |
+  |  [Riverpod Providers]  <-->  [Cycle Analytics: Safe/Day & Health]     |
+  +-----------------------------------+-----------------------------------+
+                                      |
+                                      v
+  +-----------------------------------------------------------------------+
+  |                  PRESENTATION LAYER (FLUTTER UI)                      |
+  |  [Splash] -> [Onboarding] -> [Home] [Spends] [Regulars] [Settings]    |
+  +-----------------------------------+-----------------------------------+
+                                      |
+                                      v (Optional Encrypted Backup)
+  +-----------------------------------------------------------------------+
+  |                        CLOUD LAYER (SUPABASE)                         |
+  |  [Email/Password & OTP Auth]  <-->  [PostgreSQL + Row-Level Security] |
+  +-----------------------------------------------------------------------+
+
+
+6. APPLICATION WORKFLOW / FLOWCHART
+--------------------------------------------------------------------------------
+A. App Launch & Onboarding Flow:
+   1. App launches with an animated Splash Screen.
+   2. App checks whether onboarding is completed locally.
+   3. If NOT completed:
+      - User sees Sign In / Create Account screen first.
+      - Existing user signs in -> Cloud backup is pulled automatically ->
+        App navigates directly to the Home Dashboard with all restored data.
+      - New user creates an account (or chooses "Continue offline") ->
+        Enters Name -> Enters Cash Wallet & Bank Account balances ->
+        Navigates to Home Dashboard.
+   4. If already completed -> Navigates directly to Home Dashboard.
+
+B. Automatic Transaction Capture Flow:
+   1. New Bank SMS, Bank App push notification, or UPI notification arrives
+      on Android.
+   2. Filter checks if it is an OTP or promotional message -> If yes, ignored.
+   3. Parser extracts transaction type (Debit/Credit), amount, account suffix,
+      payee/merchant name, UPI ID, and reported bank balance.
+   4. If message cannot be parsed reliably -> Saved to Unrecognized SMS Queue
+      for manual review ("Log Manually" or "Dismiss").
+   5. 3-Way Deduplication Engine checks across all three sources (Bank SMS,
+      Bank App Notification, UPI Notification) using dedupeHash and an
+      amount/type/time-window check to prevent duplicate entries.
+   6. Account Matcher matches the 3-4 digit suffix to the user's existing bank
+      account (or Default UPI Account).
+   7. Learned Payee Rules check if the payee/UPI ID was previously tagged ->
+      Automatically renames and assigns Need / Want / Saving + Category.
+   8. Transaction is saved locally and Home Dashboard + Safe/Day recalculate
+      in real time.
+
+
+7. DETAILED MODULE & FEATURE BREAKDOWN
+--------------------------------------------------------------------------------
+1) Branded Splash Screen & Skeleton Loading States:
+   - Deep emerald 3D Rupee & UPI ledger calculation fly-through intro
+     transitioning into the Flat 2D dark charcoal 'K' + 'kanakkan' lockup.
+   - Matching native Android launch background (#062E2B) for zero white flash.
+   - Animated pulsing Skeleton Screens on Home and Spends while loading data.
+
+2) Cloud-First Onboarding & Offline-First Storage:
+   - Sign In / Create Account directly as the opening step for seamless
+     multi-device restore, with a "Continue offline without cloud" option.
+   - All reads/writes happen locally in SQLite first (100% offline capable).
+   - Prevents fresh installs from overwriting completed cloud profiles and
+     preserves trackingStartAt timestamps on restore.
+
+3) Home Dashboard & Spending Insights:
+   - Total Available Balance card across Cash Wallet and all active Banks.
+   - Salary & Savings Card showing Spent, Salary, Days Left, Safe / Day
+     allowance, and a tappable "View Insights ->" pill.
+   - Salary Auto-Detect Prompt: 1-tap Home banner when a salary credit SMS
+     arrives to start a new salary cycle.
+   - Spending Insights Screen:
+     * Projected Saving & Days Left status banner (On Track / Tight / Deficit).
+     * Weekly Summary & Forecast Card: Week-over-week % comparison, top
+       weekly payee, cycle-end spend pace forecast, and Today's Fuel Gauge
+       with consecutive under-budget day streak (counts consecutive days up to
+       today within the cycle where total daily non-friend debits <= Safe/Day,
+       including bills or large debits on that day).
+     * Need vs Want vs Saving Donut Chart with percentages, Rupee totals, and
+       50 / 30 / 20 Target Ratio comparison badge.
+     * Last 10 Days Spend Bar Chart with a Safe / Day target line.
+     * Top Categories Breakdown with proportional progress bars.
+     * What-If Simulator: Interactive dialog to preview how a hypothetical
+       spend affects Safe / Day and Projected Saving before spending.
+   - Safe / Day Formula (with Natural Daily Rollover):
+     Effective Pool = Minimum of (Total Available Balance, Salary - Non-Saving Spend)
+     Projected Savings = Effective Pool - Upcoming Recurring Bills
+     Safe / Day = (Projected Savings - Savings Goal) / Days Left
+     (Because Effective Pool reflects remaining unspent funds, spending less
+     today leaves a higher pool tomorrow, naturally rolling over savings into
+     future days; overspending reduces tomorrow's allowance accordingly.)
+   - Pending with Friends card with 1-tap "Returned / Settled" action.
+   - Untagged Spends alert banner, Your Accounts list, and Recent Activity.
+
+4) Spends Ledger, Smart Automation & Group Split:
+   - Live payee search bar.
+   - Filter chips: All, Need, Want, Saving, Untagged, Income.
+   - Filtered entry count and debit sum display.
+   - Tap any transaction to:
+     - Rename payee & classify into Need, Want, Saving, or Friend + Category.
+       (Friend-tagged entries are excluded from Habits, totalSpent, totalIncome,
+       Needs/Wants, and Safe/Day spend totals; lending still reduces actual
+       Total Available Balance until repaid.)
+     - Enable "Always auto-tag" to save a Learned Payee Rule (with Fuzzy &
+       Levenshtein edit-distance matching: applies only to normalized names
+       >= 6 characters with edit distance <= 2 and <= 25% of length, protecting
+       short names like "Kumar" vs "Kumari" from false collisions).
+     - Merge with Existing Transaction (combines a duplicate SMS/UPI entry
+       with a manually logged entry without double-counting the balance).
+     - Friend Paid Back / Group Split (multi-select GPay/bank returns +
+       optional Cash received from friends; updates Cash Wallet, soft-deletes
+       linked credit entries as fake Income, and reduces the spend to the
+       user's true net share).
+     - Safe Delete with two choices:
+         * "Remove entry only" (keeps Bank/Cash balance untouched).
+         * "Delete & adjust balance" (reverses amount back to account).
+   - ATM-to-Cash Auto-Transfer: ATM withdrawal SMS automatically records a
+     transfer (Bank -> Cash Wallet) without counting it as a spend.
+   - Bank Balance Auto-Heal: Automatically reconciles balance drift when a
+     chronological bank SMS reports a closing balance differing by >= Rs. 1,
+     logging a "Bank Balance Sync" transfer audit entry (does not affect Spent
+     or Income; historical out-of-order scans are blocked by trackingStartAt).
+   - Exact-Amount Loan Auto-Match: Incoming credits matching a pending friend's
+     name and exact full loan amount automatically settle the loan as a
+     repayment. Partial or unequal group-split returns are left as credits for
+     the manual 1-tap Group Split flow.
+
+5) Manual Transaction Entry (+ Button):
+   - Four entry modes: Spent, Income, Salary, and Friend (Lent / Borrowed).
+   - Account selector (Cash Wallet or any linked Bank Account).
+   - Automatic Salary Cycle creation/reset when logging Salary.
+
+6) Regulars (Habits, Payee History & Recurring Bills):
+   - Frequent Habits: Auto-groups repeated non-friend payees (2+ visits) using
+     Levenshtein edit-distance typo grouping (e.g., "Petroal" and "Petrol")
+     with total and average spend insights.
+   - Payee Payment History Sheet: Tapping any habit opens account/mode
+     breakdown chips (e.g., Canara Bank vs Cash Wallet) and a chronological
+     payment timeline.
+   - Recurring Bills: Tracks Weekly, Monthly, and Yearly bills and factors them
+     into Projected Savings and Safe / Day calculations.
+   - Pending Friend Loans overview with settlement controls.
+
+7) Settings, Bank App Auto-Tracking & Multi-User Sign Out:
+   - Profile Header with avatar initial, editable Name, Cloud email & Sign Out.
+   - Multi-User Safe Sign Out: Syncs latest data to cloud, then clears local
+     SQLite records so another user can sign in on the same device cleanly.
+   - Monthly Salary & Savings Goal configuration.
+   - Linked Accounts manager: View balances, Add Bank, Edit Balance directly,
+     or Delete extra accounts.
+   - Manage Categories: Add custom Spend and Income categories.
+   - Learned Payee Rules viewer and rule removal.
+   - Auto-Tracking controls:
+     * Enable & Scan Bank SMS (restricted by tracking start timestamp).
+     * Unrecognized SMS Queue for manual review.
+     * Real-Time Notification Listener supporting both UPI Apps (GPay,
+       PhonePe, Paytm, BHIM, CRED) and Indian Bank Apps (Canara ai1, YONO SBI,
+       HDFC Bank, ICICI iMobile, Axis Mobile, Kotak, IndOASIS, IOB, bob World,
+       PNB ONE) as a fallback if bank SMS is stopped.
+     * Default UPI Account selector.
+   - Appearance: System Default, Light Mode, and Dark Mode switcher.
+   - Cloud Backup & Sync: Manual Sync Now, Change Password, Sign In/Out.
+
+
+8. DATABASE DESIGN OVERVIEW (NO CODE)
+--------------------------------------------------------------------------------
+Local SQLite (Drift) & Cloud PostgreSQL (Supabase) share 8 synchronized tables
+(plus 1 local-only queue). Group Splits, Balance Sync audit entries, Rollover,
+and Streaks reuse existing tables without requiring extra schema tables:
+  - user_settings   : User name, onboarding status, default UPI account,
+                      tracking start timestamp
+  - accounts        : Cash Wallet and Bank accounts (name, last 4 digits,
+                      current balance)
+  - salary_cycles   : Monthly salary amount, savings goal, start & end dates
+  - categories      : Default & custom Spend/Income categories
+  - payee_rules     : Learned merchant/UPI ID -> display name, bucket & category
+  - transactions    : Debits, credits, transfers (amount, payee, bucket, source,
+                      UPI VPA, dedupe hash, timestamp; also stores net-adjusted
+                      Group Split spends and "Bank Balance Sync" audit entries)
+  - recurring_bills : Scheduled weekly/monthly/yearly bills & due dates
+  - friend_loans    : Lent/borrowed records, settlement status & linked account
+  - unreadable_sms  : Local-only queue for unparseable bank SMS messages
+
+*(Rollover and Under-Budget Streak are computed dynamically from transactions
+  and salary_cycles at runtime.)*
+
+
+9. PRIVACY, SECURITY & BATTERY EFFICIENCY
+--------------------------------------------------------------------------------
+  - Offline-First Privacy: All data resides locally on the user's device first.
+  - Raw SMS & Notification Protection: Full SMS body text and notification
+    payloads stay on-device only and are never uploaded to the cloud database.
+  - Cloud Isolation & Transport Security: Cloud sync uses HTTPS/TLS in transit
+    and Supabase PostgreSQL Row-Level Security (RLS) so each authenticated user
+    can access only their own isolated records.
+  - Zero Battery Drain Architecture: No background polling loops, GPS tracking,
+    or continuous timers. SMS and UPI listeners are purely event-driven by the
+    Android OS, consuming negligible battery (< 0.1% daily).
+
+
+10. FUTURE SCOPE
+--------------------------------------------------------------------------------
+  - Biometric & PIN App Lock (Fingerprint / Face Unlock).
+  - Local Push Notifications & Reminders (upcoming bills, untagged spends,
+    daily budget alerts).
+  - Bank Statement Import & Export (Monthly CSV / PDF statements).
+  - Android Home Screen Widget for live Safe / Day display.
+  - Multi-Language Support (Tamil & Tanglish UI options).
+  - In-App Self-Service Cloud Account Deletion.
+
+================================================================================

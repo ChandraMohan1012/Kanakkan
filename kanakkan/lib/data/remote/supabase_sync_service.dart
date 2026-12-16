@@ -1,0 +1,551 @@
+import 'package:drift/drift.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../../sms/sms_bridge_service.dart';
+import '../local/app_database.dart';
+import '../local/daos/ledger_dao.dart';
+import 'feature_usage_tracker.dart';
+
+class SyncResult {
+  final int pushedCount;
+  final int pulledCount;
+
+  const SyncResult({
+    required this.pushedCount,
+    required this.pulledCount,
+  });
+}
+
+class SupabaseSyncService {
+  static const String supabaseUrl = String.fromEnvironment(
+    'SUPABASE_URL',
+    defaultValue: 'https://zbrzdthuuxjvwkrhobvw.supabase.co',
+  );
+  static const String supabaseAnonKey = String.fromEnvironment(
+    'SUPABASE_ANON_KEY',
+    defaultValue: 'sb_publishable_nEDp87yicfRzTJHpfveMyQ_30Kj8eUl',
+  );
+
+  final LedgerDao dao;
+  final bool isConfigured;
+  Future<SyncResult>? _inFlightSync;
+
+  SupabaseSyncService({
+    required this.dao,
+    bool? isConfiguredOverride,
+  }) : isConfigured = isConfiguredOverride ??
+            (supabaseUrl.isNotEmpty && supabaseAnonKey.isNotEmpty);
+
+  SupabaseClient? get _client =>
+      isConfigured ? Supabase.instance.client : null;
+
+  User? get currentUser => _client?.auth.currentUser;
+
+  /// Safe background sync that never throws if offline or unauthenticated.
+  Future<SyncResult?> tryBackgroundSync() async {
+    if (!isConfigured || currentUser == null) return null;
+    try {
+      return await syncNow();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> signIn({
+    required String email,
+    required String password,
+  }) async {
+    final client = _client;
+    if (client == null) {
+      throw StateError('Supabase is not configured.');
+    }
+    await client.auth.signInWithPassword(
+      email: email.trim().toLowerCase(),
+      password: password,
+    );
+  }
+
+  Future<void> signUp({
+    required String email,
+    required String password,
+  }) async {
+    final client = _client;
+    if (client == null) {
+      throw StateError('Supabase is not configured.');
+    }
+    await client.auth.signUp(
+      email: email.trim().toLowerCase(),
+      password: password,
+      emailRedirectTo: authRedirectUrl,
+    );
+  }
+
+  Future<void> updatePassword(String newPassword) async {
+    final client = _client;
+    if (client == null || currentUser == null) {
+      throw StateError('Sign in before changing password.');
+    }
+    await client.auth.updateUser(UserAttributes(password: newPassword));
+  }
+
+  static String formatAuthError(Object error) {
+    final msg = error.toString();
+    if (msg.contains('invalid_credentials')) {
+      return 'Wrong email or password. Check spelling and try again.';
+    }
+    if (msg.contains('user_already_exists')) {
+      return 'Account already exists. Tap Sign In instead.';
+    }
+    if (msg.contains('email_not_confirmed')) {
+      return 'Email not confirmed yet. Turn off "Confirm email" in Supabase or check your inbox.';
+    }
+    if (msg.contains('over_email_send_rate_limit')) {
+      return 'Too many requests. Please wait a minute and try again.';
+    }
+    if (msg.contains('HandshakeException') || msg.contains('SocketException')) {
+      return 'Network error while reaching Supabase. Check internet/Wi-Fi and retry.';
+    }
+    return msg;
+  }
+
+  Future<void> signOut({bool clearLocalData = true}) async {
+    await tryBackgroundSync();
+    await _client?.auth.signOut();
+    if (clearLocalData) {
+      await dao.clearLocalUserData();
+    }
+  }
+
+  static const String authRedirectUrl = 'io.supabase.kanakkan://login-callback';
+
+  Future<void> sendEmailOtp(String email) async {
+    final client = _client;
+    if (client == null) {
+      throw StateError('Supabase is not configured.');
+    }
+    await client.auth.signInWithOtp(
+      email: email.trim().toLowerCase(),
+      emailRedirectTo: authRedirectUrl,
+      shouldCreateUser: true,
+    );
+  }
+
+  Future<void> verifyEmailOtp({
+    required String email,
+    required String token,
+  }) async {
+    final client = _client;
+    if (client == null) {
+      throw StateError('Supabase is not configured.');
+    }
+    await client.auth.verifyOTP(
+      type: OtpType.email,
+      email: email.trim().toLowerCase(),
+      token: token.trim(),
+    );
+  }
+
+  Future<SyncResult> syncNow() {
+    final existing = _inFlightSync;
+    if (existing != null) return existing;
+
+    final future = _runSync().whenComplete(() {
+      _inFlightSync = null;
+    });
+    _inFlightSync = future;
+    return future;
+  }
+
+  Future<SyncResult> _runSync() async {
+    final client = _client;
+    final user = currentUser;
+    if (client == null || user == null) {
+      throw StateError('Sign in to Supabase before syncing.');
+    }
+
+    final userId = user.id;
+    final bundle = await dao.getUnsyncedBundle();
+
+    if (bundle.userSettings != null &&
+        bundle.userSettings!.onboardingCompleted) {
+      final s = bundle.userSettings!;
+      await client.from('user_settings').upsert({
+        'user_id': userId,
+        'user_name': s.userName,
+        'onboarding_completed': s.onboardingCompleted,
+        'default_upi_account_id': s.defaultUpiAccountId,
+        'updated_at': s.updatedAt.toUtc().toIso8601String(),
+      });
+    }
+
+    // Push in FK-safe order (accounts & salary_cycles before transactions)
+    if (bundle.accounts.isNotEmpty) {
+      await client.from('accounts').upsert([
+        for (final a in bundle.accounts)
+          {
+            'id': a.id,
+            'user_id': userId,
+            'name': a.name,
+            'last4': a.last4,
+            'balance_paise': a.balancePaise,
+            'is_cash': a.isCash,
+            'is_active': a.isActive,
+            'updated_at': a.updatedAt.toUtc().toIso8601String(),
+            'is_deleted': a.isDeleted,
+          },
+      ]);
+    }
+
+    if (bundle.cycles.isNotEmpty) {
+      await client.from('salary_cycles').upsert([
+        for (final c in bundle.cycles)
+          {
+            'id': c.id,
+            'user_id': userId,
+            'salary_amount_paise': c.salaryAmountPaise,
+            'savings_goal_paise': c.savingsGoalPaise,
+            'start_date': c.startDate.toUtc().toIso8601String(),
+            'expected_end_date': c.expectedEndDate.toUtc().toIso8601String(),
+            'is_active': c.isActive,
+            'updated_at': c.updatedAt.toUtc().toIso8601String(),
+            'is_deleted': c.isDeleted,
+          },
+      ]);
+    }
+
+    if (bundle.rules.isNotEmpty) {
+      await client.from('payee_rules').upsert([
+        for (final r in bundle.rules)
+          {
+            'id': r.id,
+            'user_id': userId,
+            'payee_pattern': r.payeePattern,
+            'display_name': r.displayName,
+            'category_id': r.categoryId,
+            'bucket': r.bucket,
+            'updated_at': r.updatedAt.toUtc().toIso8601String(),
+            'is_deleted': r.isDeleted,
+          },
+      ]);
+    }
+
+    if (bundle.transactions.isNotEmpty) {
+      await client.from('transactions').upsert([
+        for (final t in bundle.transactions)
+          {
+            'id': t.id,
+            'user_id': userId,
+            'account_id': t.accountId,
+            'cycle_id': t.cycleId,
+            'type': t.type,
+            'amount_paise': t.amountPaise,
+            'payee': t.payee,
+            'category_id': t.categoryId,
+            'bucket': t.bucket,
+            'source': t.source,
+            'note': t.note,
+            'upi_vpa': t.upiVpa,
+            'timestamp': t.timestamp.toUtc().toIso8601String(),
+            'updated_at': t.updatedAt.toUtc().toIso8601String(),
+            'is_deleted': t.isDeleted,
+          },
+      ]);
+    }
+
+    if (bundle.bills.isNotEmpty) {
+      await client.from('recurring_bills').upsert([
+        for (final b in bundle.bills)
+          {
+            'id': b.id,
+            'user_id': userId,
+            'title': b.title,
+            'expected_amount_paise': b.expectedAmountPaise,
+            'cadence': b.cadence,
+            'next_due_date': b.nextDueDate.toUtc().toIso8601String(),
+            'is_confirmed': b.isConfirmed,
+            'updated_at': b.updatedAt.toUtc().toIso8601String(),
+            'is_deleted': b.isDeleted,
+          },
+      ]);
+    }
+
+    if (bundle.friendLoans.isNotEmpty) {
+      await client.from('friend_loans').upsert([
+        for (final f in bundle.friendLoans)
+          {
+            'id': f.id,
+            'user_id': userId,
+            'person_name': f.personName,
+            'direction': f.direction,
+            'amount_paise': f.amountPaise,
+            'account_id': f.accountId,
+            'note': f.note,
+            'is_settled': f.isSettled,
+            'created_at': f.createdAt.toUtc().toIso8601String(),
+            'settled_at': f.settledAt?.toUtc().toIso8601String(),
+            'updated_at': f.updatedAt.toUtc().toIso8601String(),
+            'is_deleted': f.isDeleted,
+          },
+      ]);
+    }
+
+    if (bundle.categories.isNotEmpty) {
+      await client.from('categories').upsert([
+        for (final c in bundle.categories)
+          {
+            'id': c.id,
+            'user_id': userId,
+            'name': c.name,
+            'bucket': c.bucket,
+            'icon_name': c.iconName,
+            'is_system': c.isSystem,
+            'updated_at': c.updatedAt.toUtc().toIso8601String(),
+            'is_deleted': c.isDeleted,
+          },
+      ]);
+    }
+
+    await dao.markBundleSynced(bundle);
+
+    // Pull remote state for this user (last-write-wins merge)
+    final remoteSettingsRow = await client
+        .from('user_settings')
+        .select()
+        .eq('user_id', userId)
+        .maybeSingle();
+    final remoteAccRows =
+        await client.from('accounts').select().eq('user_id', userId);
+    final remoteCycleRows =
+        await client.from('salary_cycles').select().eq('user_id', userId);
+    final remoteRuleRows =
+        await client.from('payee_rules').select().eq('user_id', userId);
+    final remoteTxnRows =
+        await client.from('transactions').select().eq('user_id', userId);
+    final remoteBillRows =
+        await client.from('recurring_bills').select().eq('user_id', userId);
+    final remoteLoanRows =
+        await client.from('friend_loans').select().eq('user_id', userId);
+    final remoteCatRows =
+        await client.from('categories').select().eq('user_id', userId);
+
+    final pulled = await dao.mergeRemoteData(
+      remoteUserSetting: remoteSettingsRow == null
+          ? null
+          : UserSettingsCompanion(
+              id: const Value('default'),
+              userName: Value(remoteSettingsRow['user_name'] as String? ?? ''),
+              onboardingCompleted: Value(
+                remoteSettingsRow['onboarding_completed'] as bool? ?? false,
+              ),
+              defaultUpiAccountId: Value(
+                remoteSettingsRow['default_upi_account_id'] as String?,
+              ),
+              updatedAt: Value(
+                DateTime.parse(remoteSettingsRow['updated_at'] as String)
+                    .toLocal(),
+              ),
+              isSynced: const Value(true),
+            ),
+      remoteAccounts: [
+        for (final m in remoteAccRows)
+          AccountsCompanion(
+            id: Value(m['id'] as String),
+            name: Value(m['name'] as String),
+            last4: Value(m['last4'] as String?),
+            balancePaise: Value((m['balance_paise'] as num).toInt()),
+            isCash: Value(m['is_cash'] as bool),
+            isActive: Value(m['is_active'] as bool),
+            updatedAt: Value(DateTime.parse(m['updated_at'] as String).toLocal()),
+            isSynced: const Value(true),
+            isDeleted: Value(m['is_deleted'] as bool),
+          ),
+      ],
+      remoteCycles: [
+        for (final m in remoteCycleRows)
+          SalaryCyclesCompanion(
+            id: Value(m['id'] as String),
+            salaryAmountPaise: Value((m['salary_amount_paise'] as num).toInt()),
+            savingsGoalPaise: Value((m['savings_goal_paise'] as num).toInt()),
+            startDate: Value(DateTime.parse(m['start_date'] as String).toLocal()),
+            expectedEndDate:
+                Value(DateTime.parse(m['expected_end_date'] as String).toLocal()),
+            isActive: Value(m['is_active'] as bool),
+            updatedAt: Value(DateTime.parse(m['updated_at'] as String).toLocal()),
+            isSynced: const Value(true),
+            isDeleted: Value(m['is_deleted'] as bool),
+          ),
+      ],
+      remoteRules: [
+        for (final m in remoteRuleRows)
+          PayeeRulesCompanion(
+            id: Value(m['id'] as String),
+            payeePattern: Value(m['payee_pattern'] as String),
+            displayName: Value(m['display_name'] as String),
+            categoryId: Value(m['category_id'] as String?),
+            bucket: Value(m['bucket'] as String),
+            updatedAt: Value(DateTime.parse(m['updated_at'] as String).toLocal()),
+            isSynced: const Value(true),
+            isDeleted: Value(m['is_deleted'] as bool),
+          ),
+      ],
+      remoteTxns: [
+        for (final m in remoteTxnRows)
+          TransactionsCompanion(
+            id: Value(m['id'] as String),
+            accountId: Value(m['account_id'] as String),
+            cycleId: Value(m['cycle_id'] as String?),
+            type: Value(m['type'] as String),
+            amountPaise: Value((m['amount_paise'] as num).toInt()),
+            payee: Value(m['payee'] as String),
+            categoryId: Value(m['category_id'] as String?),
+            bucket: Value(m['bucket'] as String?),
+            source: Value(m['source'] as String),
+            note: Value(m['note'] as String?),
+            upiVpa: Value(m['upi_vpa'] as String?),
+            timestamp: Value(DateTime.parse(m['timestamp'] as String).toLocal()),
+            updatedAt: Value(DateTime.parse(m['updated_at'] as String).toLocal()),
+            isSynced: const Value(true),
+            isDeleted: Value(m['is_deleted'] as bool),
+          ),
+      ],
+      remoteBills: [
+        for (final m in remoteBillRows)
+          RecurringBillsCompanion(
+            id: Value(m['id'] as String),
+            title: Value(m['title'] as String),
+            expectedAmountPaise:
+                Value((m['expected_amount_paise'] as num).toInt()),
+            cadence: Value(m['cadence'] as String),
+            nextDueDate:
+                Value(DateTime.parse(m['next_due_date'] as String).toLocal()),
+            isConfirmed: Value(m['is_confirmed'] as bool),
+            updatedAt: Value(DateTime.parse(m['updated_at'] as String).toLocal()),
+            isSynced: const Value(true),
+            isDeleted: Value(m['is_deleted'] as bool),
+          ),
+      ],
+      remoteFriendLoans: [
+        for (final m in remoteLoanRows)
+          FriendLoansCompanion(
+            id: Value(m['id'] as String),
+            personName: Value(m['person_name'] as String),
+            direction: Value(m['direction'] as String),
+            amountPaise: Value((m['amount_paise'] as num).toInt()),
+            accountId: Value(m['account_id'] as String?),
+            note: Value(m['note'] as String?),
+            isSettled: Value(m['is_settled'] as bool),
+            createdAt:
+                Value(DateTime.parse(m['created_at'] as String).toLocal()),
+            settledAt: Value(
+              m['settled_at'] != null
+                  ? DateTime.parse(m['settled_at'] as String).toLocal()
+                  : null,
+            ),
+            updatedAt:
+                Value(DateTime.parse(m['updated_at'] as String).toLocal()),
+            isSynced: const Value(true),
+            isDeleted: Value(m['is_deleted'] as bool),
+          ),
+      ],
+      remoteCategories: [
+        for (final m in remoteCatRows)
+          CategoriesCompanion(
+            id: Value(m['id'] as String),
+            name: Value(m['name'] as String),
+            bucket: Value(m['bucket'] as String),
+            iconName: Value(m['icon_name'] as String? ?? 'category'),
+            isSystem: Value(m['is_system'] as bool? ?? false),
+            updatedAt:
+                Value(DateTime.parse(m['updated_at'] as String).toLocal()),
+            isSynced: const Value(true),
+            isDeleted: Value(m['is_deleted'] as bool),
+          ),
+      ],
+    );
+
+    await _syncUsageAndHealth(client, userId);
+
+    return SyncResult(pushedCount: bundle.totalCount, pulledCount: pulled);
+  }
+
+  Future<void> _syncUsageAndHealth(
+    SupabaseClient client,
+    String userId,
+  ) async {
+    final nowUtc = DateTime.now().toUtc().toIso8601String();
+    final pendingUsage = FeatureUsageTracker.instance.drainPending();
+
+    if (pendingUsage.isNotEmpty) {
+      try {
+        final ids = [
+          for (final u in pendingUsage)
+            '${userId}_${u.localDate}_${u.featureName}',
+        ];
+        final existingRows = await client
+            .from('feature_usage_daily')
+            .select('id, tap_count')
+            .inFilter('id', ids);
+        final existingCounts = <String, int>{
+          for (final row in existingRows)
+            row['id'] as String: (row['tap_count'] as num?)?.toInt() ?? 0,
+        };
+        await client.from('feature_usage_daily').upsert([
+          for (final u in pendingUsage)
+            {
+              'id': '${userId}_${u.localDate}_${u.featureName}',
+              'user_id': userId,
+              'local_date': u.localDate,
+              'feature_name': u.featureName,
+              'tap_count':
+                  (existingCounts['${userId}_${u.localDate}_${u.featureName}'] ??
+                          0) +
+                      u.delta,
+              'updated_at': nowUtc,
+            },
+        ]);
+      } catch (_) {
+        FeatureUsageTracker.instance.restorePending(pendingUsage);
+      }
+    }
+
+    try {
+      final allTxns = await dao.watchAllTransactions().first;
+      final unreadable = await dao.watchPendingUnreadableSms().first;
+      final nativeHealth = await SmsBridgeService.readNativeCaptureHealth();
+
+      int parsedAutoCount = 0;
+      DateTime? lastSmsAt;
+      DateTime? lastUpiAt;
+
+      for (final t in allTxns) {
+        if (t.source == 'sms') {
+          parsedAutoCount++;
+          if (lastSmsAt == null || t.timestamp.isAfter(lastSmsAt)) {
+            lastSmsAt = t.timestamp;
+          }
+        } else if (t.source == 'upi_notif') {
+          parsedAutoCount++;
+          if (lastUpiAt == null || t.timestamp.isAfter(lastUpiAt)) {
+            lastUpiAt = t.timestamp;
+          }
+        }
+      }
+
+      await client.from('capture_health').upsert({
+        'user_id': userId,
+        'last_synced_at': nowUtc,
+        'sms_permission_granted': nativeHealth.smsGranted,
+        'notif_listener_enabled': nativeHealth.notifEnabled,
+        'last_listener_bound_at':
+            nativeHealth.lastListenerBoundAt?.toUtc().toIso8601String(),
+        'last_sms_parsed_at': lastSmsAt?.toUtc().toIso8601String(),
+        'last_upi_parsed_at': lastUpiAt?.toUtc().toIso8601String(),
+        'parsed_count': parsedAutoCount,
+        'unreadable_count': unreadable.length,
+        'updated_at': nowUtc,
+      });
+    } catch (_) {
+      // Telemetry/health sync is best-effort and must never fail main ledger sync.
+    }
+  }
+}

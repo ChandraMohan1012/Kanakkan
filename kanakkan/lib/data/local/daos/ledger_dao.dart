@@ -1,0 +1,1508 @@
+import 'package:drift/drift.dart';
+import 'package:uuid/uuid.dart';
+
+import '../../../core/utils/string_utils.dart';
+import '../app_database.dart';
+
+class BankSetupInput {
+  final String name;
+  final String? last4;
+  final int balancePaise;
+
+  const BankSetupInput({
+    required this.name,
+    this.last4,
+    required this.balancePaise,
+  });
+}
+
+class LedgerDao {
+  LedgerDao(this.db);
+
+  final AppDatabase db;
+  static const _uuid = Uuid();
+
+  Stream<UserSetting?> watchSettings() {
+    return (db.select(db.userSettings)
+          ..where((t) => t.id.equals('default')))
+        .watchSingleOrNull();
+  }
+
+  Stream<List<Account>> watchAccounts() {
+    return (db.select(db.accounts)
+          ..where((a) => a.isDeleted.equals(false) & a.isActive.equals(true))
+          ..orderBy([
+            (a) => OrderingTerm.desc(a.isCash),
+            (a) => OrderingTerm.asc(a.name),
+          ]))
+        .watch();
+  }
+
+  Stream<SalaryCycle?> watchActiveCycle() {
+    return (db.select(db.salaryCycles)
+          ..where((c) => c.isDeleted.equals(false) & c.isActive.equals(true))
+          ..orderBy([(c) => OrderingTerm.desc(c.startDate)])
+          ..limit(1))
+        .watchSingleOrNull();
+  }
+
+  Stream<List<Transaction>> watchRecentTransactions({int limit = 50}) {
+    return (db.select(db.transactions)
+          ..where((t) => t.isDeleted.equals(false))
+          ..orderBy([(t) => OrderingTerm.desc(t.timestamp)])
+          ..limit(limit))
+        .watch();
+  }
+
+  Stream<List<Transaction>> watchAllTransactions() {
+    return (db.select(db.transactions)
+          ..where((t) => t.isDeleted.equals(false))
+          ..orderBy([(t) => OrderingTerm.desc(t.timestamp)]))
+        .watch();
+  }
+
+  Stream<List<Category>> watchCategories() {
+    return (db.select(db.categories)
+          ..where((c) => c.isDeleted.equals(false))
+          ..orderBy([(c) => OrderingTerm.asc(c.name)]))
+        .watch();
+  }
+
+  Stream<List<PayeeRule>> watchPayeeRules() {
+    return (db.select(db.payeeRules)
+          ..where((r) => r.isDeleted.equals(false))
+          ..orderBy([(r) => OrderingTerm.asc(r.displayName)]))
+        .watch();
+  }
+
+  Stream<List<RecurringBill>> watchRecurringBills() {
+    return (db.select(db.recurringBills)
+          ..where((b) => b.isDeleted.equals(false))
+          ..orderBy([(b) => OrderingTerm.asc(b.nextDueDate)]))
+        .watch();
+  }
+
+  Stream<List<UnreadableSm>> watchPendingUnreadableSms() {
+    return (db.select(db.unreadableSms)
+          ..where((u) => u.status.equals('pending'))
+          ..orderBy([(u) => OrderingTerm.desc(u.receivedAt)]))
+        .watch();
+  }
+
+  Stream<List<FriendLoan>> watchPendingFriendLoans() {
+    return (db.select(db.friendLoans)
+          ..where((f) => f.isDeleted.equals(false) & f.isSettled.equals(false))
+          ..orderBy([(f) => OrderingTerm.desc(f.createdAt)]))
+        .watch();
+  }
+
+  Future<void> completeOnboarding({
+    required String userName,
+    required int cashBalancePaise,
+    required List<BankSetupInput> banks,
+  }) async {
+    final now = DateTime.now();
+    await db.transaction(() async {
+      await db.into(db.userSettings).insertOnConflictUpdate(
+            UserSettingsCompanion.insert(
+              id: 'default',
+              userName: Value(userName.trim()),
+              onboardingCompleted: const Value(true),
+              trackingStartAt: Value(now),
+              updatedAt: Value(now),
+              isSynced: const Value(false),
+            ),
+          );
+
+      await db.into(db.accounts).insert(
+            AccountsCompanion.insert(
+              id: _uuid.v4(),
+              name: 'Cash Wallet',
+              last4: const Value(null),
+              balancePaise: Value(cashBalancePaise),
+              isCash: const Value(true),
+              isActive: const Value(true),
+              updatedAt: Value(now),
+            ),
+          );
+
+      for (final bank in banks) {
+        final trimmedLast4 = bank.last4?.trim();
+        await db.into(db.accounts).insert(
+              AccountsCompanion.insert(
+                id: _uuid.v4(),
+                name: bank.name.trim(),
+                last4: Value(
+                  trimmedLast4 != null && trimmedLast4.isNotEmpty
+                      ? trimmedLast4
+                      : null,
+                ),
+                balancePaise: Value(bank.balancePaise),
+                isCash: const Value(false),
+                isActive: const Value(true),
+                updatedAt: Value(now),
+              ),
+            );
+      }
+    });
+  }
+
+  Future<void> updateUserName(String userName) async {
+    await (db.update(db.userSettings)..where((t) => t.id.equals('default')))
+        .write(
+      UserSettingsCompanion(
+        userName: Value(userName.trim()),
+        updatedAt: Value(DateTime.now()),
+        isSynced: const Value(false),
+      ),
+    );
+  }
+
+  Future<void> setDefaultUpiAccount(String? accountId) async {
+    await (db.update(db.userSettings)..where((t) => t.id.equals('default')))
+        .write(
+      UserSettingsCompanion(
+        defaultUpiAccountId: Value(accountId),
+        updatedAt: Value(DateTime.now()),
+        isSynced: const Value(false),
+      ),
+    );
+  }
+
+  Future<void> addCategory({
+    required String name,
+    required String bucket, // 'need', 'want', 'saving', or 'income'
+  }) async {
+    await db.into(db.categories).insert(
+          CategoriesCompanion.insert(
+            id: _uuid.v4(),
+            name: name.trim(),
+            bucket: bucket,
+            isSystem: const Value(false),
+            updatedAt: Value(DateTime.now()),
+          ),
+        );
+  }
+
+  Future<void> deleteCategory(String id) async {
+    await (db.update(db.categories)
+          ..where((c) => c.id.equals(id) & c.isSystem.equals(false)))
+        .write(
+      CategoriesCompanion(
+        isDeleted: const Value(true),
+        updatedAt: Value(DateTime.now()),
+        isSynced: const Value(false),
+      ),
+    );
+  }
+
+  Future<void> addAccount(BankSetupInput input) async {
+    final trimmedLast4 = input.last4?.trim();
+    await db.into(db.accounts).insert(
+          AccountsCompanion.insert(
+            id: _uuid.v4(),
+            name: input.name.trim(),
+            last4: Value(
+              trimmedLast4 != null && trimmedLast4.isNotEmpty
+                  ? trimmedLast4
+                  : null,
+            ),
+            balancePaise: Value(input.balancePaise),
+            isCash: const Value(false),
+            isActive: const Value(true),
+            updatedAt: Value(DateTime.now()),
+          ),
+        );
+  }
+
+  Future<void> deleteAccount(String accountId) async {
+    final now = DateTime.now();
+    await db.transaction(() async {
+      await (db.update(db.accounts)..where((a) => a.id.equals(accountId)))
+          .write(
+        AccountsCompanion(
+          isDeleted: const Value(true),
+          isActive: const Value(false),
+          updatedAt: Value(now),
+          isSynced: const Value(false),
+        ),
+      );
+      await (db.update(db.transactions)
+            ..where((t) => t.accountId.equals(accountId)))
+          .write(
+        TransactionsCompanion(
+          isDeleted: const Value(true),
+          updatedAt: Value(now),
+          isSynced: const Value(false),
+        ),
+      );
+    });
+  }
+
+  Future<void> startSalaryCycle({
+    required int salaryAmountPaise,
+    required int savingsGoalPaise,
+    required DateTime startDate,
+    required DateTime expectedEndDate,
+  }) async {
+    final now = DateTime.now();
+    await db.transaction(() async {
+      await (db.update(db.salaryCycles)..where((c) => c.isActive.equals(true)))
+          .write(
+        SalaryCyclesCompanion(
+          isActive: const Value(false),
+          updatedAt: Value(now),
+          isSynced: const Value(false),
+        ),
+      );
+
+      await db.into(db.salaryCycles).insert(
+            SalaryCyclesCompanion.insert(
+              id: _uuid.v4(),
+              salaryAmountPaise: salaryAmountPaise,
+              savingsGoalPaise: Value(savingsGoalPaise),
+              startDate: startDate,
+              expectedEndDate: expectedEndDate,
+              isActive: const Value(true),
+              updatedAt: Value(now),
+            ),
+          );
+    });
+  }
+
+  Future<void> addTransaction({
+    required String accountId,
+    required String type,
+    required int amountPaise,
+    required String payee,
+    String? cycleId,
+    String? categoryId,
+    String? bucket,
+    String source = 'manual',
+    String? note,
+    DateTime? timestamp,
+    bool savePayeeRule = false,
+  }) async {
+    final now = DateTime.now();
+    final txnTime = timestamp ?? now;
+    final cleanPayee = payee.trim();
+
+    await db.transaction(() async {
+      await db.into(db.transactions).insert(
+            TransactionsCompanion.insert(
+              id: _uuid.v4(),
+              accountId: accountId,
+              cycleId: Value(cycleId),
+              type: type,
+              amountPaise: amountPaise,
+              payee: cleanPayee,
+              categoryId: Value(categoryId),
+              bucket: Value(bucket),
+              source: source,
+              note: Value(note?.trim().isEmpty ?? true ? null : note?.trim()),
+              timestamp: txnTime,
+              updatedAt: Value(now),
+            ),
+          );
+
+      final account = await (db.select(db.accounts)
+            ..where((a) => a.id.equals(accountId)))
+          .getSingleOrNull();
+      if (account != null) {
+        final delta = type == 'debit' ? -amountPaise : amountPaise;
+        await (db.update(db.accounts)..where((a) => a.id.equals(accountId)))
+            .write(
+          AccountsCompanion(
+            balancePaise: Value(account.balancePaise + delta),
+            updatedAt: Value(now),
+            isSynced: const Value(false),
+          ),
+        );
+      }
+
+      if (savePayeeRule && bucket != null && cleanPayee.isNotEmpty) {
+        await _upsertPayeeRule(
+          patternKey: cleanPayee,
+          displayName: cleanPayee,
+          categoryId: categoryId,
+          bucket: bucket,
+          now: now,
+        );
+      }
+    });
+  }
+
+  int _transactionBalanceDelta(Transaction txn) {
+    if (txn.type == 'debit') return -txn.amountPaise;
+    if (txn.type == 'credit') return txn.amountPaise;
+    // 'transfer' (Friend lend / repay)
+    final isOutflow =
+        txn.payee.startsWith('Lent to ') || txn.payee.startsWith('Repaid to ');
+    return isOutflow ? -txn.amountPaise : txn.amountPaise;
+  }
+
+  Future<void> updateTransactionTag({
+    required String transactionId,
+    required String bucket,
+    String? categoryId,
+    String? payeeName,
+    String? rulePattern,
+    bool savePayeeRule = false,
+    String? accountId,
+  }) async {
+    final now = DateTime.now();
+    final cleanDisplay = payeeName?.trim();
+    await db.transaction(() async {
+      String? nextAccountId;
+      if (accountId != null) {
+        final existing = await (db.select(db.transactions)
+              ..where((t) => t.id.equals(transactionId)))
+            .getSingleOrNull();
+        if (existing != null && existing.accountId != accountId) {
+          final newAccount = await (db.select(db.accounts)
+                ..where((a) => a.id.equals(accountId)))
+              .getSingleOrNull();
+          if (newAccount != null) {
+            final impact = _transactionBalanceDelta(existing);
+            final oldAccount = await (db.select(db.accounts)
+                  ..where((a) => a.id.equals(existing.accountId)))
+                .getSingleOrNull();
+            if (oldAccount != null) {
+              await (db.update(db.accounts)
+                    ..where((a) => a.id.equals(oldAccount.id)))
+                  .write(
+                AccountsCompanion(
+                  balancePaise: Value(oldAccount.balancePaise - impact),
+                  updatedAt: Value(now),
+                  isSynced: const Value(false),
+                ),
+              );
+            }
+            await (db.update(db.accounts)
+                  ..where((a) => a.id.equals(newAccount.id)))
+                .write(
+              AccountsCompanion(
+                balancePaise: Value(newAccount.balancePaise + impact),
+                updatedAt: Value(now),
+                isSynced: const Value(false),
+              ),
+            );
+            nextAccountId = newAccount.id;
+          }
+        }
+      }
+
+      await (db.update(db.transactions)
+            ..where((t) => t.id.equals(transactionId)))
+          .write(
+        TransactionsCompanion(
+          accountId:
+              nextAccountId != null ? Value(nextAccountId) : const Value.absent(),
+          bucket: Value(bucket),
+          categoryId: Value(categoryId),
+          payee: cleanDisplay != null && cleanDisplay.isNotEmpty
+              ? Value(cleanDisplay)
+              : const Value.absent(),
+          updatedAt: Value(now),
+          isSynced: const Value(false),
+        ),
+      );
+
+      final patternSource = (rulePattern?.trim().isNotEmpty ?? false)
+          ? rulePattern!.trim()
+          : cleanDisplay;
+      if (savePayeeRule &&
+          patternSource != null &&
+          patternSource.isNotEmpty &&
+          cleanDisplay != null &&
+          cleanDisplay.isNotEmpty) {
+        await _upsertPayeeRule(
+          patternKey: patternSource,
+          displayName: cleanDisplay,
+          categoryId: categoryId,
+          bucket: bucket,
+          now: now,
+        );
+      }
+    });
+  }
+
+  Future<void> updateAccountBalance({
+    required String accountId,
+    required int balancePaise,
+  }) async {
+    await (db.update(db.accounts)..where((a) => a.id.equals(accountId))).write(
+      AccountsCompanion(
+        balancePaise: Value(balancePaise),
+        updatedAt: Value(DateTime.now()),
+        isSynced: const Value(false),
+      ),
+    );
+  }
+
+  /// Clears all user-specific local records on sign-out so a different user
+  /// signing in on the same device starts clean without mixing data.
+  Future<void> clearLocalUserData() async {
+    await db.transaction(() async {
+      await db.delete(db.transactions).go();
+      await db.delete(db.friendLoans).go();
+      await db.delete(db.recurringBills).go();
+      await db.delete(db.payeeRules).go();
+      await db.delete(db.salaryCycles).go();
+      await db.delete(db.accounts).go();
+      await db.delete(db.unreadableSms).go();
+      await (db.delete(db.categories)
+            ..where((c) => c.isSystem.equals(false)))
+          .go();
+      await db.into(db.userSettings).insertOnConflictUpdate(
+            UserSettingsCompanion.insert(
+              id: 'default',
+              userName: const Value(''),
+              onboardingCompleted: const Value(false),
+              defaultUpiAccountId: const Value(null),
+              trackingStartAt: const Value(null),
+              updatedAt: Value(DateTime.now()),
+              isSynced: const Value(false),
+            ),
+          );
+    });
+  }
+
+  Future<void> softDeleteTransaction(
+    String transactionId, {
+    bool reverseBalance = true,
+  }) async {
+    final now = DateTime.now();
+    await db.transaction(() async {
+      final txn = await (db.select(db.transactions)
+            ..where((t) => t.id.equals(transactionId)))
+          .getSingleOrNull();
+      if (txn == null || txn.isDeleted) return;
+
+      await (db.update(db.transactions)
+            ..where((t) => t.id.equals(transactionId)))
+          .write(
+        TransactionsCompanion(
+          isDeleted: const Value(true),
+          updatedAt: Value(now),
+          isSynced: const Value(false),
+        ),
+      );
+
+      if (!reverseBalance) return;
+
+      final account = await (db.select(db.accounts)
+            ..where((a) => a.id.equals(txn.accountId)))
+          .getSingleOrNull();
+      if (account != null) {
+        final reverseDelta = -_transactionBalanceDelta(txn);
+        await (db.update(db.accounts)..where((a) => a.id.equals(txn.accountId)))
+            .write(
+          AccountsCompanion(
+            balancePaise: Value(account.balancePaise + reverseDelta),
+            updatedAt: Value(now),
+            isSynced: const Value(false),
+          ),
+        );
+      }
+    });
+  }
+
+  /// Merges [duplicateTxnId] into [targetTxnId], preserving target's name/tag
+  /// while copying SMS/UPI metadata and reversing the duplicate's balance delta.
+  Future<void> mergeDuplicateTransaction({
+    required String duplicateTxnId,
+    required String targetTxnId,
+  }) async {
+    if (duplicateTxnId == targetTxnId) return;
+    final now = DateTime.now();
+
+    await db.transaction(() async {
+      final dup = await (db.select(db.transactions)
+            ..where((t) => t.id.equals(duplicateTxnId)))
+          .getSingleOrNull();
+      final target = await (db.select(db.transactions)
+            ..where((t) => t.id.equals(targetTxnId)))
+          .getSingleOrNull();
+      if (dup == null || target == null || dup.isDeleted || target.isDeleted) {
+        return;
+      }
+
+      // Attach any missing UPI/SMS metadata from duplicate onto target
+      await (db.update(db.transactions)..where((t) => t.id.equals(target.id)))
+          .write(
+        TransactionsCompanion(
+          upiVpa: Value(target.upiVpa ?? dup.upiVpa),
+          rawSms: Value(target.rawSms ?? dup.rawSms),
+          dedupeHash: Value(target.dedupeHash ?? dup.dedupeHash),
+          updatedAt: Value(now),
+          isSynced: const Value(false),
+        ),
+      );
+
+      // Learn payee rule if target is already classified
+      final rulePattern =
+          (dup.upiVpa?.isNotEmpty ?? false) ? dup.upiVpa! : dup.payee;
+      if (target.bucket != null && rulePattern.trim().isNotEmpty) {
+        await _upsertPayeeRule(
+          patternKey: rulePattern,
+          displayName: target.payee,
+          categoryId: target.categoryId,
+          bucket: target.bucket!,
+          now: now,
+        );
+      }
+
+      // Soft-delete duplicate & reverse its balance effect
+      await (db.update(db.transactions)..where((t) => t.id.equals(dup.id)))
+          .write(
+        TransactionsCompanion(
+          isDeleted: const Value(true),
+          updatedAt: Value(now),
+          isSynced: const Value(false),
+        ),
+      );
+
+      final account = await (db.select(db.accounts)
+            ..where((a) => a.id.equals(dup.accountId)))
+          .getSingleOrNull();
+      if (account != null) {
+        final int reverseDelta;
+        if (dup.type == 'debit') {
+          reverseDelta = dup.amountPaise;
+        } else if (dup.type == 'credit') {
+          reverseDelta = -dup.amountPaise;
+        } else {
+          reverseDelta = 0;
+        }
+        if (reverseDelta != 0) {
+          await (db.update(db.accounts)
+                ..where((a) => a.id.equals(dup.accountId)))
+              .write(
+            AccountsCompanion(
+              balancePaise: Value(account.balancePaise + reverseDelta),
+              updatedAt: Value(now),
+              isSynced: const Value(false),
+            ),
+          );
+        }
+      }
+    });
+  }
+
+  /// Applies a group split / friend reimbursement onto [spendTxnId].
+  /// Selected GPay/bank [creditTxnIds] are removed as fake income without
+  /// altering bank balance, optional [cashAmountPaise] is added to [cashAccountId],
+  /// and [spendTxnId]'s amount is reduced to the user's net share (min 0).
+  Future<void> applyGroupSplit({
+    required String spendTxnId,
+    required List<String> creditTxnIds,
+    int cashAmountPaise = 0,
+    String? cashAccountId,
+  }) async {
+    final now = DateTime.now();
+    await db.transaction(() async {
+      final spend = await (db.select(db.transactions)
+            ..where((t) => t.id.equals(spendTxnId)))
+          .getSingleOrNull();
+      if (spend == null || spend.isDeleted) return;
+
+      int totalOffsetPaise = cashAmountPaise > 0 ? cashAmountPaise : 0;
+
+      for (final creditId in creditTxnIds) {
+        final credit = await (db.select(db.transactions)
+              ..where((t) => t.id.equals(creditId)))
+            .getSingleOrNull();
+        if (credit == null || credit.isDeleted) continue;
+        totalOffsetPaise += credit.amountPaise;
+
+        await (db.update(db.transactions)
+              ..where((t) => t.id.equals(credit.id)))
+            .write(
+          TransactionsCompanion(
+            isDeleted: const Value(true),
+            updatedAt: Value(now),
+            isSynced: const Value(false),
+          ),
+        );
+      }
+
+      if (cashAmountPaise > 0 && cashAccountId != null) {
+        final cashAcc = await (db.select(db.accounts)
+              ..where((a) => a.id.equals(cashAccountId)))
+            .getSingleOrNull();
+        if (cashAcc != null) {
+          await (db.update(db.accounts)
+                ..where((a) => a.id.equals(cashAcc.id)))
+              .write(
+            AccountsCompanion(
+              balancePaise: Value(cashAcc.balancePaise + cashAmountPaise),
+              updatedAt: Value(now),
+              isSynced: const Value(false),
+            ),
+          );
+        }
+      }
+
+      if (totalOffsetPaise > 0) {
+        final nextAmount = spend.amountPaise - totalOffsetPaise;
+        await (db.update(db.transactions)
+              ..where((t) => t.id.equals(spend.id)))
+            .write(
+          TransactionsCompanion(
+            amountPaise: Value(nextAmount > 0 ? nextAmount : 0),
+            updatedAt: Value(now),
+            isSynced: const Value(false),
+          ),
+        );
+      }
+    });
+  }
+
+  Future<void> addRecurringBill({
+    required String title,
+    required int expectedAmountPaise,
+    required String cadence,
+    required DateTime nextDueDate,
+  }) async {
+    await db.into(db.recurringBills).insert(
+          RecurringBillsCompanion.insert(
+            id: _uuid.v4(),
+            title: title.trim(),
+            expectedAmountPaise: expectedAmountPaise,
+            cadence: cadence,
+            nextDueDate: nextDueDate,
+            isConfirmed: const Value(true),
+            updatedAt: Value(DateTime.now()),
+          ),
+        );
+  }
+
+  Future<void> deleteRecurringBill(String id) async {
+    await (db.update(db.recurringBills)..where((b) => b.id.equals(id))).write(
+      RecurringBillsCompanion(
+        isDeleted: const Value(true),
+        updatedAt: Value(DateTime.now()),
+        isSynced: const Value(false),
+      ),
+    );
+  }
+
+  Future<void> deletePayeeRule(String id) async {
+    await (db.update(db.payeeRules)..where((r) => r.id.equals(id))).write(
+      PayeeRulesCompanion(
+        isDeleted: const Value(true),
+        updatedAt: Value(DateTime.now()),
+        isSynced: const Value(false),
+      ),
+    );
+  }
+
+  Future<void> saveUnreadableSms({
+    required String sender,
+    required String body,
+    required DateTime receivedAt,
+  }) async {
+    await db.into(db.unreadableSms).insert(
+          UnreadableSmsCompanion.insert(
+            id: _uuid.v4(),
+            sender: sender,
+            body: body,
+            receivedAt: receivedAt,
+          ),
+        );
+  }
+
+  Future<void> updateUnreadableSmsStatus(String id, String status) async {
+    await (db.update(db.unreadableSms)..where((u) => u.id.equals(id))).write(
+      UnreadableSmsCompanion(status: Value(status)),
+    );
+  }
+
+  Future<void> addFriendLoan({
+    required String personName,
+    required String direction, // 'lent' or 'borrowed'
+    required int amountPaise,
+    String? accountId,
+    bool adjustAccountBalance = true,
+    String? note,
+    DateTime? timestamp,
+  }) async {
+    final now = DateTime.now();
+    final txnTime = timestamp ?? now;
+    final cleanName = personName.trim();
+    final cleanNote = note?.trim().isEmpty ?? true ? null : note?.trim();
+
+    await db.transaction(() async {
+      await db.into(db.friendLoans).insert(
+            FriendLoansCompanion.insert(
+              id: _uuid.v4(),
+              personName: cleanName,
+              direction: direction,
+              amountPaise: amountPaise,
+              accountId: Value(accountId),
+              note: Value(cleanNote),
+              createdAt: txnTime,
+              updatedAt: Value(now),
+            ),
+          );
+
+      if (adjustAccountBalance && accountId != null) {
+        final account = await (db.select(db.accounts)
+              ..where((a) => a.id.equals(accountId)))
+            .getSingleOrNull();
+        if (account != null) {
+          final delta = direction == 'lent' ? -amountPaise : amountPaise;
+          await (db.update(db.accounts)..where((a) => a.id.equals(accountId)))
+              .write(
+            AccountsCompanion(
+              balancePaise: Value(account.balancePaise + delta),
+              updatedAt: Value(now),
+              isSynced: const Value(false),
+            ),
+          );
+        }
+
+        await db.into(db.transactions).insert(
+              TransactionsCompanion.insert(
+                id: _uuid.v4(),
+                accountId: accountId,
+                type: 'transfer',
+                amountPaise: amountPaise,
+                payee: direction == 'lent'
+                    ? 'Lent to $cleanName'
+                    : 'Borrowed from $cleanName',
+                source: 'manual',
+                note: Value(cleanNote),
+                timestamp: txnTime,
+                updatedAt: Value(now),
+              ),
+            );
+      }
+    });
+  }
+
+  Future<void> settleFriendLoan({
+    required String loanId,
+    required String accountId,
+  }) async {
+    final now = DateTime.now();
+    await db.transaction(() async {
+      final loan = await (db.select(db.friendLoans)
+            ..where((f) => f.id.equals(loanId)))
+          .getSingleOrNull();
+      if (loan == null || loan.isSettled || loan.isDeleted) return;
+
+      await (db.update(db.friendLoans)..where((f) => f.id.equals(loanId)))
+          .write(
+        FriendLoansCompanion(
+          isSettled: const Value(true),
+          settledAt: Value(now),
+          updatedAt: Value(now),
+          isSynced: const Value(false),
+        ),
+      );
+
+      final account = await (db.select(db.accounts)
+            ..where((a) => a.id.equals(accountId)))
+          .getSingleOrNull();
+      if (account != null) {
+        // When a lent loan is returned, balance increases; when borrowed is repaid, balance decreases.
+        final delta =
+            loan.direction == 'lent' ? loan.amountPaise : -loan.amountPaise;
+        await (db.update(db.accounts)..where((a) => a.id.equals(accountId)))
+            .write(
+          AccountsCompanion(
+            balancePaise: Value(account.balancePaise + delta),
+            updatedAt: Value(now),
+            isSynced: const Value(false),
+          ),
+        );
+      }
+
+      await db.into(db.transactions).insert(
+            TransactionsCompanion.insert(
+              id: _uuid.v4(),
+              accountId: accountId,
+              type: 'transfer',
+              amountPaise: loan.amountPaise,
+              payee: loan.direction == 'lent'
+                  ? 'Returned by ${loan.personName}'
+                  : 'Repaid to ${loan.personName}',
+              source: 'manual',
+              timestamp: now,
+              updatedAt: Value(now),
+            ),
+          );
+    });
+  }
+
+  Future<void> deleteFriendLoan(String loanId) async {
+    await (db.update(db.friendLoans)..where((f) => f.id.equals(loanId))).write(
+      FriendLoansCompanion(
+        isDeleted: const Value(true),
+        updatedAt: Value(DateTime.now()),
+        isSynced: const Value(false),
+      ),
+    );
+  }
+
+  /// Atomically records a parsed SMS transaction, deduplicating by [dedupeHash],
+  /// matching/updating the bank account, and auto-tagging via PayeeRules.
+  /// Returns true if inserted, false if skipped as duplicate.
+  Future<bool> recordSmsTransaction({
+    required String bankName,
+    required String type,
+    required int amountPaise,
+    required String payee,
+    required DateTime timestamp,
+    required String rawSms,
+    required String dedupeHash,
+    String? last4,
+    String? upiVpa,
+    int? reportedBalancePaise,
+    bool isAtmWithdrawal = false,
+  }) async {
+    final now = DateTime.now();
+
+    return db.transaction(() async {
+      final existingTxn = await (db.select(db.transactions)
+            ..where((t) => t.dedupeHash.equals(dedupeHash)))
+          .getSingleOrNull();
+      if (existingTxn != null) return false;
+
+      // Cross-source dedupe: if GPay notification logged the same amount+type within +-3 min, skip duplicate
+      final windowStart = timestamp.subtract(const Duration(minutes: 3));
+      final windowEnd = timestamp.add(const Duration(minutes: 3));
+      final recentSame = await (db.select(db.transactions)
+            ..where(
+              (t) =>
+                  t.isDeleted.equals(false) &
+                  t.source.equals('gpay') &
+                  t.type.equals(type) &
+                  t.amountPaise.equals(amountPaise) &
+                  t.timestamp.isBiggerOrEqualValue(windowStart) &
+                  t.timestamp.isSmallerOrEqualValue(windowEnd),
+            ))
+          .getSingleOrNull();
+      if (recentSame != null) return false;
+
+      // Match account by last4 (and prefer bankName if multiple share last4)
+      final activeAccounts = await (db.select(db.accounts)
+            ..where(
+              (a) =>
+                  a.isDeleted.equals(false) &
+                  a.isActive.equals(true) &
+                  a.isCash.equals(false),
+            ))
+          .get();
+
+      Account? matchedAccount;
+      if (last4 != null && last4.isNotEmpty) {
+        final sameLast4 = activeAccounts.where((a) {
+          final accLast4 = a.last4;
+          if (accLast4 == null || accLast4.isEmpty) return false;
+          return accLast4 == last4 ||
+              accLast4.endsWith(last4) ||
+              last4.endsWith(accLast4);
+        }).toList();
+        if (sameLast4.length == 1) {
+          matchedAccount = sameLast4.first;
+        } else if (sameLast4.length > 1) {
+          matchedAccount = sameLast4.firstWhere(
+            (a) => a.name.toLowerCase().contains(bankName.toLowerCase()),
+            orElse: () => sameLast4.first,
+          );
+        }
+      }
+      matchedAccount ??= activeAccounts
+          .where((a) => a.name.toLowerCase().contains(bankName.toLowerCase()))
+          .firstOrNull;
+
+      late final String accountId;
+      if (matchedAccount == null) {
+        accountId = _uuid.v4();
+        await db.into(db.accounts).insert(
+              AccountsCompanion.insert(
+                id: accountId,
+                name: bankName,
+                last4: Value(last4),
+                balancePaise: Value(reportedBalancePaise ?? 0),
+                isCash: const Value(false),
+                isActive: const Value(true),
+                updatedAt: Value(now),
+              ),
+            );
+      } else {
+        accountId = matchedAccount.id;
+        final delta = type == 'debit' ? -amountPaise : amountPaise;
+        final expectedBalance = matchedAccount.balancePaise + delta;
+        final nextBalance = reportedBalancePaise ?? expectedBalance;
+        await (db.update(db.accounts)..where((a) => a.id.equals(accountId)))
+            .write(
+          AccountsCompanion(
+            balancePaise: Value(nextBalance),
+            updatedAt: Value(now),
+            isSynced: const Value(false),
+          ),
+        );
+
+        // Dual-sensor drift heal: record an audit transfer if bank balance drifted
+        if (reportedBalancePaise != null && matchedAccount.balancePaise > 0) {
+          final drift = reportedBalancePaise - expectedBalance;
+          if (drift.abs() >= 100) {
+            await db.into(db.transactions).insert(
+                  TransactionsCompanion.insert(
+                    id: _uuid.v4(),
+                    accountId: accountId,
+                    type: 'transfer',
+                    amountPaise: drift.abs(),
+                    payee: 'Bank Balance Sync',
+                    source: 'sms',
+                    note: Value(
+                      'Auto-reconciled ${drift > 0 ? '+' : '-'}₹${(drift.abs() / 100).toStringAsFixed(2)} drift',
+                    ),
+                    timestamp: now,
+                    updatedAt: Value(now),
+                  ),
+                );
+          }
+        }
+      }
+
+      // Auto-tag & rename via PayeeRules (matching UPI VPA first, then payee text)
+      final matchedRule = isAtmWithdrawal
+          ? null
+          : await _findMatchingRule(payee: payee, upiVpa: upiVpa);
+      final effectivePayee = matchedRule?.displayName ?? payee.trim();
+      final resolved = isAtmWithdrawal
+          ? (type: 'transfer', bucket: null)
+          : await _resolveIncomingCreditAsFriendOrLoan(
+              type: type,
+              amountPaise: amountPaise,
+              payee: payee,
+              effectivePayee: effectivePayee,
+              ruleBucket: matchedRule?.bucket,
+              now: now,
+            );
+      final bucket = resolved.bucket;
+      final categoryId = matchedRule?.categoryId;
+
+      // Move ATM cash withdrawal into Cash Wallet so it isn't double-counted
+      if (isAtmWithdrawal) {
+        final cashWallet = await (db.select(db.accounts)
+              ..where(
+                (a) =>
+                    a.isDeleted.equals(false) &
+                    a.isActive.equals(true) &
+                    a.isCash.equals(true),
+              )
+              ..limit(1))
+            .getSingleOrNull();
+        if (cashWallet != null) {
+          await (db.update(db.accounts)
+                ..where((a) => a.id.equals(cashWallet.id)))
+              .write(
+            AccountsCompanion(
+              balancePaise: Value(cashWallet.balancePaise + amountPaise),
+              updatedAt: Value(now),
+              isSynced: const Value(false),
+            ),
+          );
+        }
+      }
+
+      // Link to active cycle if any
+      final activeCycle = await (db.select(db.salaryCycles)
+            ..where((c) => c.isDeleted.equals(false) & c.isActive.equals(true))
+            ..orderBy([(c) => OrderingTerm.desc(c.startDate)])
+            ..limit(1))
+          .getSingleOrNull();
+
+      await db.into(db.transactions).insert(
+            TransactionsCompanion.insert(
+              id: _uuid.v4(),
+              accountId: accountId,
+              cycleId: Value(activeCycle?.id),
+              type: resolved.type,
+              amountPaise: amountPaise,
+              payee: effectivePayee,
+              categoryId: Value(categoryId),
+              bucket: Value(bucket),
+              source: 'sms',
+              upiVpa: Value(upiVpa),
+              rawSms: Value(rawSms),
+              dedupeHash: Value(dedupeHash),
+              timestamp: timestamp,
+              updatedAt: Value(now),
+            ),
+          );
+
+      return true;
+    });
+  }
+
+  /// Records a transaction captured from GPay / PhonePe / Paytm notification
+  /// when no bank SMS was received. Uses UserSettings.defaultUpiAccountId (or first bank).
+  Future<bool> recordUpiNotificationTransaction({
+    required String appName,
+    required String type,
+    required int amountPaise,
+    required String payee,
+    required DateTime timestamp,
+    required String dedupeHash,
+    String? upiVpa,
+  }) async {
+    final now = DateTime.now();
+
+    return db.transaction(() async {
+      final existingTxn = await (db.select(db.transactions)
+            ..where((t) => t.dedupeHash.equals(dedupeHash)))
+          .getSingleOrNull();
+      if (existingTxn != null) return false;
+
+      // Cross-source dedupe: if Bank SMS already recorded same amount+type within +-3 min, skip
+      final windowStart = timestamp.subtract(const Duration(minutes: 3));
+      final windowEnd = timestamp.add(const Duration(minutes: 3));
+      final recentSms = await (db.select(db.transactions)
+            ..where(
+              (t) =>
+                  t.isDeleted.equals(false) &
+                  t.type.equals(type) &
+                  t.amountPaise.equals(amountPaise) &
+                  t.timestamp.isBiggerOrEqualValue(windowStart) &
+                  t.timestamp.isSmallerOrEqualValue(windowEnd),
+            ))
+          .getSingleOrNull();
+      if (recentSms != null) return false;
+
+      final settings = await (db.select(db.userSettings)
+            ..where((s) => s.id.equals('default')))
+          .getSingleOrNull();
+      final accounts = await (db.select(db.accounts)
+            ..where((a) => a.isDeleted.equals(false) & a.isActive.equals(true)))
+          .get();
+
+      Account? targetAccount;
+      if (settings?.defaultUpiAccountId != null) {
+        targetAccount = accounts
+            .where((a) => a.id == settings!.defaultUpiAccountId)
+            .firstOrNull;
+      }
+      targetAccount ??=
+          accounts.where((a) => !a.isCash).firstOrNull ?? accounts.firstOrNull;
+      if (targetAccount == null) return false;
+
+      final delta = type == 'debit' ? -amountPaise : amountPaise;
+      await (db.update(db.accounts)
+            ..where((a) => a.id.equals(targetAccount!.id)))
+          .write(
+        AccountsCompanion(
+          balancePaise: Value(targetAccount.balancePaise + delta),
+          updatedAt: Value(now),
+          isSynced: const Value(false),
+        ),
+      );
+
+      final matchedRule = await _findMatchingRule(payee: payee, upiVpa: upiVpa);
+      final effectivePayee = matchedRule?.displayName ?? payee.trim();
+      final resolved = await _resolveIncomingCreditAsFriendOrLoan(
+        type: type,
+        amountPaise: amountPaise,
+        payee: payee,
+        effectivePayee: effectivePayee,
+        ruleBucket: matchedRule?.bucket,
+        now: now,
+      );
+
+      final activeCycle = await (db.select(db.salaryCycles)
+            ..where((c) => c.isDeleted.equals(false) & c.isActive.equals(true))
+            ..orderBy([(c) => OrderingTerm.desc(c.startDate)])
+            ..limit(1))
+          .getSingleOrNull();
+
+      await db.into(db.transactions).insert(
+            TransactionsCompanion.insert(
+              id: _uuid.v4(),
+              accountId: targetAccount.id,
+              cycleId: Value(activeCycle?.id),
+              type: resolved.type,
+              amountPaise: amountPaise,
+              payee: effectivePayee,
+              categoryId: Value(matchedRule?.categoryId),
+              bucket: Value(resolved.bucket),
+              source: 'gpay',
+              note: Value('Via $appName notification'),
+              upiVpa: Value(upiVpa),
+              dedupeHash: Value(dedupeHash),
+              timestamp: timestamp,
+              updatedAt: Value(now),
+            ),
+          );
+
+      return true;
+    });
+  }
+
+  /// Auto-matches incoming credits with exact-amount pending friend loans or
+  /// learned 'friend' rules so repayments aren't counted as fake Income.
+  Future<({String type, String? bucket})> _resolveIncomingCreditAsFriendOrLoan({
+    required String type,
+    required int amountPaise,
+    required String payee,
+    required String effectivePayee,
+    required String? ruleBucket,
+    required DateTime now,
+  }) async {
+    if (type != 'credit') {
+      return (type: type, bucket: ruleBucket);
+    }
+
+    final pendingLoans = await (db.select(db.friendLoans)
+          ..where(
+            (f) =>
+                f.isDeleted.equals(false) &
+                f.isSettled.equals(false) &
+                f.direction.equals('lent') &
+                f.amountPaise.equals(amountPaise),
+          ))
+        .get();
+
+    final rawLower = payee.trim().toLowerCase();
+    final effLower = effectivePayee.trim().toLowerCase();
+    for (final loan in pendingLoans) {
+      final personLower = loan.personName.trim().toLowerCase();
+      if (personLower.isEmpty) continue;
+      final nameMatches = rawLower.contains(personLower) ||
+          effLower.contains(personLower) ||
+          personLower.contains(effLower);
+      if (nameMatches) {
+        await (db.update(db.friendLoans)..where((f) => f.id.equals(loan.id)))
+            .write(
+          FriendLoansCompanion(
+            isSettled: const Value(true),
+            settledAt: Value(now),
+            updatedAt: Value(now),
+            isSynced: const Value(false),
+          ),
+        );
+        return (type: 'transfer', bucket: 'friend');
+      }
+    }
+
+    if (ruleBucket == 'friend') {
+      return (type: 'transfer', bucket: 'friend');
+    }
+
+    return (type: type, bucket: ruleBucket);
+  }
+
+  Future<PayeeRule?> _findMatchingRule({
+    required String payee,
+    String? upiVpa,
+  }) async {
+    final rules = await (db.select(db.payeeRules)
+          ..where((r) => r.isDeleted.equals(false)))
+        .get();
+    final vpaLower = upiVpa?.trim().toLowerCase();
+    final payeeLower = payee.trim().toLowerCase();
+
+    if (vpaLower != null && vpaLower.isNotEmpty) {
+      for (final rule in rules) {
+        if (vpaLower == rule.payeePattern ||
+            vpaLower.contains(rule.payeePattern)) {
+          return rule;
+        }
+      }
+    }
+    for (final rule in rules) {
+      if (payeeLower == rule.payeePattern ||
+          payeeLower.contains(rule.payeePattern)) {
+        return rule;
+      }
+    }
+
+    // Fuzzy token / Levenshtein edit-distance match (e.g. "Petroal Bunk" vs "Petrol Bunk")
+    final payeeTokens = _tokenizePayee(payeeLower);
+    for (final rule in rules) {
+      if (StringUtils.isFuzzyPayeeMatch(payeeLower, rule.payeePattern)) {
+        return rule;
+      }
+      final patternTokens = _tokenizePayee(rule.payeePattern);
+      if (payeeTokens.isEmpty || patternTokens.isEmpty) continue;
+      final overlap = payeeTokens.intersection(patternTokens).length;
+      final minLen = payeeTokens.length < patternTokens.length
+          ? payeeTokens.length
+          : patternTokens.length;
+      if (minLen > 0 && overlap / minLen >= 0.6) {
+        return rule;
+      }
+    }
+    return null;
+  }
+
+  Set<String> _tokenizePayee(String text) {
+    return text
+        .split(RegExp(r'[^a-z0-9]+'))
+        .where((t) => t.length >= 2)
+        .toSet();
+  }
+
+  Future<void> _upsertPayeeRule({
+    required String patternKey,
+    required String displayName,
+    required String? categoryId,
+    required String bucket,
+    required DateTime now,
+  }) async {
+    final pattern = patternKey.trim().toLowerCase();
+    final existing = await (db.select(db.payeeRules)
+          ..where(
+            (r) => r.payeePattern.equals(pattern) & r.isDeleted.equals(false),
+          ))
+        .getSingleOrNull();
+
+    if (existing != null) {
+      await (db.update(db.payeeRules)..where((r) => r.id.equals(existing.id)))
+          .write(
+        PayeeRulesCompanion(
+          displayName: Value(displayName.trim()),
+          categoryId: Value(categoryId),
+          bucket: Value(bucket),
+          updatedAt: Value(now),
+          isSynced: const Value(false),
+        ),
+      );
+    } else {
+      await db.into(db.payeeRules).insert(
+            PayeeRulesCompanion.insert(
+              id: _uuid.v4(),
+              payeePattern: pattern,
+              displayName: displayName.trim(),
+              categoryId: Value(categoryId),
+              bucket: bucket,
+              updatedAt: Value(now),
+            ),
+          );
+    }
+  }
+
+  Future<UnsyncedBundle> getUnsyncedBundle() async {
+    final settings = await (db.select(db.userSettings)
+          ..where((s) => s.id.equals('default') & s.isSynced.equals(false)))
+        .getSingleOrNull();
+    final accounts = await (db.select(db.accounts)
+          ..where((a) => a.isSynced.equals(false)))
+        .get();
+    final cycles = await (db.select(db.salaryCycles)
+          ..where((c) => c.isSynced.equals(false)))
+        .get();
+    final rules = await (db.select(db.payeeRules)
+          ..where((r) => r.isSynced.equals(false)))
+        .get();
+    final txns = await (db.select(db.transactions)
+          ..where((t) => t.isSynced.equals(false)))
+        .get();
+    final bills = await (db.select(db.recurringBills)
+          ..where((b) => b.isSynced.equals(false)))
+        .get();
+    final loans = await (db.select(db.friendLoans)
+          ..where((f) => f.isSynced.equals(false)))
+        .get();
+    final customCategories = await (db.select(db.categories)
+          ..where((c) => c.isSystem.equals(false) & c.isSynced.equals(false)))
+        .get();
+
+    return UnsyncedBundle(
+      userSettings: settings,
+      accounts: accounts,
+      cycles: cycles,
+      rules: rules,
+      transactions: txns,
+      bills: bills,
+      friendLoans: loans,
+      categories: customCategories,
+    );
+  }
+
+  Future<void> markBundleSynced(UnsyncedBundle bundle) async {
+    await db.transaction(() async {
+      if (bundle.userSettings != null) {
+        await (db.update(db.userSettings)..where((t) => t.id.equals('default')))
+            .write(const UserSettingsCompanion(isSynced: Value(true)));
+      }
+      if (bundle.accounts.isNotEmpty) {
+        final ids = bundle.accounts.map((e) => e.id).toList();
+        await (db.update(db.accounts)..where((t) => t.id.isIn(ids)))
+            .write(const AccountsCompanion(isSynced: Value(true)));
+      }
+      if (bundle.cycles.isNotEmpty) {
+        final ids = bundle.cycles.map((e) => e.id).toList();
+        await (db.update(db.salaryCycles)..where((t) => t.id.isIn(ids)))
+            .write(const SalaryCyclesCompanion(isSynced: Value(true)));
+      }
+      if (bundle.rules.isNotEmpty) {
+        final ids = bundle.rules.map((e) => e.id).toList();
+        await (db.update(db.payeeRules)..where((t) => t.id.isIn(ids)))
+            .write(const PayeeRulesCompanion(isSynced: Value(true)));
+      }
+      if (bundle.transactions.isNotEmpty) {
+        final ids = bundle.transactions.map((e) => e.id).toList();
+        await (db.update(db.transactions)..where((t) => t.id.isIn(ids)))
+            .write(const TransactionsCompanion(isSynced: Value(true)));
+      }
+      if (bundle.bills.isNotEmpty) {
+        final ids = bundle.bills.map((e) => e.id).toList();
+        await (db.update(db.recurringBills)..where((t) => t.id.isIn(ids)))
+            .write(const RecurringBillsCompanion(isSynced: Value(true)));
+      }
+      if (bundle.friendLoans.isNotEmpty) {
+        final ids = bundle.friendLoans.map((e) => e.id).toList();
+        await (db.update(db.friendLoans)..where((t) => t.id.isIn(ids)))
+            .write(const FriendLoansCompanion(isSynced: Value(true)));
+      }
+      if (bundle.categories.isNotEmpty) {
+        final ids = bundle.categories.map((e) => e.id).toList();
+        await (db.update(db.categories)..where((t) => t.id.isIn(ids)))
+            .write(const CategoriesCompanion(isSynced: Value(true)));
+      }
+    });
+  }
+
+  Future<int> mergeRemoteData({
+    UserSettingsCompanion? remoteUserSetting,
+    required List<AccountsCompanion> remoteAccounts,
+    required List<SalaryCyclesCompanion> remoteCycles,
+    required List<PayeeRulesCompanion> remoteRules,
+    required List<TransactionsCompanion> remoteTxns,
+    required List<RecurringBillsCompanion> remoteBills,
+    List<FriendLoansCompanion> remoteFriendLoans = const [],
+    List<CategoriesCompanion> remoteCategories = const [],
+  }) async {
+    int applied = 0;
+    await db.transaction(() async {
+      if (remoteUserSetting != null) {
+        final existing = await (db.select(db.userSettings)
+              ..where((t) => t.id.equals('default')))
+            .getSingleOrNull();
+        final shouldApplyRemote = existing == null ||
+            (!existing.onboardingCompleted &&
+                remoteUserSetting.onboardingCompleted.value) ||
+            (remoteUserSetting.onboardingCompleted.value &&
+                remoteUserSetting.updatedAt.value.isAfter(existing.updatedAt));
+        if (shouldApplyRemote) {
+          final mergedSettings = remoteUserSetting.copyWith(
+            trackingStartAt: Value(
+              existing?.trackingStartAt ?? remoteUserSetting.updatedAt.value,
+            ),
+          );
+          await db.into(db.userSettings).insertOnConflictUpdate(mergedSettings);
+          applied++;
+        }
+      }
+      for (final acc in remoteAccounts) {
+        final existing = await (db.select(db.accounts)
+              ..where((t) => t.id.equals(acc.id.value)))
+            .getSingleOrNull();
+        if (existing == null ||
+            acc.updatedAt.value.isAfter(existing.updatedAt)) {
+          await db.into(db.accounts).insertOnConflictUpdate(acc);
+          applied++;
+        }
+      }
+      for (final cycle in remoteCycles) {
+        final existing = await (db.select(db.salaryCycles)
+              ..where((t) => t.id.equals(cycle.id.value)))
+            .getSingleOrNull();
+        if (existing == null ||
+            cycle.updatedAt.value.isAfter(existing.updatedAt)) {
+          await db.into(db.salaryCycles).insertOnConflictUpdate(cycle);
+          applied++;
+        }
+      }
+      for (final cat in remoteCategories) {
+        final existing = await (db.select(db.categories)
+              ..where((t) => t.id.equals(cat.id.value)))
+            .getSingleOrNull();
+        if (existing == null ||
+            cat.updatedAt.value.isAfter(existing.updatedAt)) {
+          await db.into(db.categories).insertOnConflictUpdate(cat);
+          applied++;
+        }
+      }
+      for (final rule in remoteRules) {
+        final existing = await (db.select(db.payeeRules)
+              ..where((t) => t.id.equals(rule.id.value)))
+            .getSingleOrNull();
+        if (existing == null ||
+            rule.updatedAt.value.isAfter(existing.updatedAt)) {
+          await db.into(db.payeeRules).insertOnConflictUpdate(rule);
+          applied++;
+        }
+      }
+      for (final txn in remoteTxns) {
+        final existing = await (db.select(db.transactions)
+              ..where((t) => t.id.equals(txn.id.value)))
+            .getSingleOrNull();
+        if (existing == null ||
+            txn.updatedAt.value.isAfter(existing.updatedAt)) {
+          await db.into(db.transactions).insertOnConflictUpdate(txn);
+          applied++;
+        }
+      }
+      for (final bill in remoteBills) {
+        final existing = await (db.select(db.recurringBills)
+              ..where((t) => t.id.equals(bill.id.value)))
+            .getSingleOrNull();
+        if (existing == null ||
+            bill.updatedAt.value.isAfter(existing.updatedAt)) {
+          await db.into(db.recurringBills).insertOnConflictUpdate(bill);
+          applied++;
+        }
+      }
+      for (final loan in remoteFriendLoans) {
+        final existing = await (db.select(db.friendLoans)
+              ..where((t) => t.id.equals(loan.id.value)))
+            .getSingleOrNull();
+        if (existing == null ||
+            loan.updatedAt.value.isAfter(existing.updatedAt)) {
+          await db.into(db.friendLoans).insertOnConflictUpdate(loan);
+          applied++;
+        }
+      }
+    });
+    return applied;
+  }
+}
+
+class UnsyncedBundle {
+  final UserSetting? userSettings;
+  final List<Account> accounts;
+  final List<SalaryCycle> cycles;
+  final List<PayeeRule> rules;
+  final List<Transaction> transactions;
+  final List<RecurringBill> bills;
+  final List<FriendLoan> friendLoans;
+  final List<Category> categories;
+
+  const UnsyncedBundle({
+    this.userSettings,
+    required this.accounts,
+    required this.cycles,
+    required this.rules,
+    required this.transactions,
+    required this.bills,
+    this.friendLoans = const [],
+    this.categories = const [],
+  });
+
+  int get totalCount =>
+      (userSettings != null ? 1 : 0) +
+      accounts.length +
+      cycles.length +
+      rules.length +
+      transactions.length +
+      bills.length +
+      friendLoans.length +
+      categories.length;
+}
