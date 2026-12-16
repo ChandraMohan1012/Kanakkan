@@ -280,4 +280,28 @@ void main() {
 
     await db.close();
   });
+
+  test('UpiNotificationParser classifies "paid you" / "sent you" as credit',
+      () {
+    final now = DateTime(2026, 12, 16, 14, 0);
+    final paidYou = UpiNotificationParser.parse(
+      packageName: 'com.google.android.apps.nbu.paisa.user',
+      title: 'Kailash paid you ₹500',
+      text: 'Money added to your bank account',
+      timestamp: now,
+    );
+    expect(paidYou, isNotNull);
+    expect(paidYou!.type, 'credit');
+    expect(paidYou.amountPaise, 50000);
+
+    final sentYou = UpiNotificationParser.parse(
+      packageName: 'com.phonepe.app',
+      title: 'Money Received',
+      text: 'Ravi sent you ₹200',
+      timestamp: now,
+    );
+    expect(sentYou, isNotNull);
+    expect(sentYou!.type, 'credit');
+    expect(sentYou.amountPaise, 20000);
+  });
 }

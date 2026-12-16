@@ -344,7 +344,34 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
                       onPressed: _isBusy
                           ? null
                           : () async {
-                              await sync.signOut();
+                              try {
+                                await sync.signOut();
+                              } catch (e) {
+                                if (!context.mounted) return;
+                                final force = await showDialog<bool>(
+                                  context: context,
+                                  builder: (ctx) => AlertDialog(
+                                    title: const Text('Unsynced Changes'),
+                                    content: Text(
+                                      '$e\n\nSigning out now will discard unsynced local changes.',
+                                    ),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () =>
+                                            Navigator.of(ctx).pop(false),
+                                        child: const Text('Cancel'),
+                                      ),
+                                      FilledButton(
+                                        onPressed: () =>
+                                            Navigator.of(ctx).pop(true),
+                                        child: const Text('Force Sign Out'),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                                if (force != true) return;
+                                await sync.signOut(force: true);
+                              }
                               if (context.mounted) {
                                 Navigator.of(context)
                                     .popUntil((route) => route.isFirst);

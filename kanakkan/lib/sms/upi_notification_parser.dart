@@ -41,7 +41,7 @@ class UpiNotificationParser {
   );
 
   static final RegExp _debitRegex = RegExp(
-    r'\b(paid|sent|debited|withdrawn|spent|deducted|dr)\b',
+    r'\b(paid(?!\s+you\b)|sent(?!\s+you\b)|debited|withdrawn|spent|deducted|dr)\b',
     caseSensitive: false,
   );
 

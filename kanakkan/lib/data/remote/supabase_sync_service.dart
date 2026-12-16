@@ -108,8 +108,24 @@ class SupabaseSyncService {
     return msg;
   }
 
-  Future<void> signOut({bool clearLocalData = true}) async {
-    await tryBackgroundSync();
+  Future<void> signOut({
+    bool clearLocalData = true,
+    bool force = false,
+  }) async {
+    if (clearLocalData && !force) {
+      final unsynced = await dao.getUnsyncedBundle();
+      if (unsynced.totalCount > 0) {
+        await syncNow();
+        final remaining = await dao.getUnsyncedBundle();
+        if (remaining.totalCount > 0) {
+          throw StateError(
+            'You have ${remaining.totalCount} unsynced changes. Connect to internet and sync first.',
+          );
+        }
+      }
+    } else {
+      await tryBackgroundSync();
+    }
     await _client?.auth.signOut();
     if (clearLocalData) {
       await dao.clearLocalUserData();

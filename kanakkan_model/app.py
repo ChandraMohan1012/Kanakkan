@@ -54,13 +54,31 @@ class WealthPayload(BaseModel):
     available_for_units: float = 10000.0
 
 
+def _require_credentials(payload: AuthPayload) -> tuple[str | None, str | None]:
+    email = (payload.email or "").strip()
+    password = payload.password or ""
+    if email and password:
+        return email, password
+    if os.getenv("ALLOW_ENV_CREDS", "").lower() == "true":
+        return None, None
+    raise HTTPException(
+        status_code=401,
+        detail="Supabase email and password are required.",
+    )
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "service": "kanakkan-cfo"}
 
 
-@app.get("/api/scorecard")
-def get_scorecard() -> dict[str, Any]:
+@app.post("/api/scorecard")
+def get_scorecard(payload: AuthPayload) -> dict[str, Any]:
+    email, password = _require_credentials(payload)
+    try:
+        fetch_real_user_snapshot(email=email, password=password)
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
     if SCORECARD_PATH.exists():
         return json.loads(SCORECARD_PATH.read_text(encoding="utf-8"))
     return {"status": "not_trained", "rows": [], "accuracy_pct": None}
@@ -68,18 +86,18 @@ def get_scorecard() -> dict[str, Any]:
 
 @app.post("/api/train")
 def api_train(payload: AuthPayload) -> dict[str, Any]:
+    email, password = _require_credentials(payload)
     try:
-        return train_and_verify(email=payload.email, password=payload.password)
+        return train_and_verify(email=email, password=password)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/snapshot")
 def api_snapshot(payload: AuthPayload) -> dict[str, Any]:
+    email, password = _require_credentials(payload)
     try:
-        snap = fetch_real_user_snapshot(
-            email=payload.email, password=payload.password
-        )
+        snap = fetch_real_user_snapshot(email=email, password=password)
         total_balance_inr = round(
             sum(int(a.get("balance_paise", 0)) for a in snap.accounts) / 100.0, 2
         )
@@ -187,10 +205,9 @@ _KNOWN_FEATURES = [
 @app.post("/api/monitor")
 def api_monitor(payload: AuthPayload) -> dict[str, Any]:
     """Strictly read-only health, feature-usage & balance audit endpoint."""
+    email, password = _require_credentials(payload)
     try:
-        snap = fetch_real_user_snapshot(
-            email=payload.email, password=payload.password
-        )
+        snap = fetch_real_user_snapshot(email=email, password=password)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -639,7 +656,6 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     }
     document.getElementById('monAudit').innerHTML = aHtml;
   }
-  fetch('/api/scorecard').then(r => r.json()).then(renderScorecard);
 </script>
 </body>
 </html>"""
