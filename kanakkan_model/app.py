@@ -811,7 +811,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     document.getElementById('kpiF1').textContent = d.macro_f1_pct != null ? d.macro_f1_pct + '%' : '—';
     document.getElementById('kpiTagged').textContent = String(d.tagged_debits_count);
     document.getElementById('kpiMiss').textContent = String(d.tested_count - d.matched_count);
-    sum.textContent = `${d.matched_count}/${d.tested_count} matched • ${d.evaluation_method}`;
+    sum.innerHTML = markup`${d.matched_count}/${d.tested_count} matched • ${d.evaluation_method}`;
     tbl.classList.remove('hidden');
     const rows = d.rows.filter(r => {
       if (activeScoreFilter === 'errors') return !r.match;
