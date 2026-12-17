@@ -600,81 +600,90 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       .nav-btn.active::before, .nav-btn.active::after { display: none; }
       .split { grid-template-columns: 1fr; }
       .login-card { flex-direction: column; }
-      .login-left, .login-right { width: 100%; padding: 28px 24px; border-radius: 0; }
-      .login-wave { display: none; }
+      .login-left, .login-right { width: 100%; padding: 28px 24px; }
+      .login-left { background: #F6F8F7; }
+      .login-form-box { margin: 12px auto; max-width: 340px; }
+      .login-bg-wave { display: none; }
     }
     .login-wrap {
       width: 100%; margin: 0; min-height: 100vh;
-      background: #F6F8F7;
-      overflow: hidden; display: flex;
+      background: linear-gradient(160deg, var(--teal-deep) 0%, var(--teal-dark) 100%);
+      overflow: hidden; display: flex; position: relative;
+    }
+    .login-bg-wave {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      pointer-events: none; z-index: 0;
     }
     .login-left {
-      flex: 1.08; background: #F6F8F7; padding: 36px 44px;
+      position: relative; z-index: 1;
+      width: 58%; padding: 36px 44px;
       display: flex; flex-direction: column; justify-content: space-between;
-      position: relative;
-    }
-    .login-wave {
-      position: absolute; top: 0; right: -1px; width: 110px; height: 100%;
-      pointer-events: none; z-index: 2;
     }
     .login-right {
-      flex: 1; background: linear-gradient(160deg, var(--teal-deep) 0%, var(--teal-dark) 100%);
-      color: #fff; padding: 48px 56px;
-      display: flex; flex-direction: column; justify-content: center;
-      border-radius: 0;
+      position: relative; z-index: 1;
+      width: 42%; color: #fff; padding: 48px 56px 36px 24px;
+      display: flex; flex-direction: column; justify-content: space-between;
     }
-    .login-right label { color: #CCFBF1; margin-top: 12px; }
+    .login-form-box { width: 100%; max-width: 300px; margin: auto 12px auto auto; }
+    .login-right label { color: #d6e4df; margin-top: 14px; font-size: 12px; }
     .login-right input {
-      background: rgba(15, 20, 19, 0.35); border: 1px solid rgba(255,255,255,0.16);
-      color: #fff; border-radius: 20px; padding: 12px 16px;
+      background: rgba(15, 20, 19, 0.38); border: 1.5px solid transparent;
+      color: #fff; border-radius: 9999px; padding: 11px 18px; font-size: 13.5px;
     }
     .login-right input::placeholder { color: rgba(255,255,255,0.45); }
-    .login-right input:focus { border-color: var(--mint); background: rgba(15, 20, 19, 0.5); }
+    .login-right input:focus { border-color: #4FB3A9; background: rgba(15, 20, 19, 0.55); }
     .login-btn {
-      margin-top: 20px; width: 100%; padding: 13px; border-radius: 24px;
-      background: #4FB3A9; color: #083B37; font-weight: 800; font-size: 14.5px;
+      margin-top: 22px; width: 100%; padding: 12px; border-radius: 9999px;
+      background: #4FB3A9; color: #083B37; font-weight: 800; font-size: 14px;
     }
     .login-btn:hover { background: var(--mint); }
   </style>
 </head>
 <body>
 <div id="loginScreen" class="login-wrap login-card">
+  <svg class="login-bg-wave" viewBox="0 0 960 580" preserveAspectRatio="none" aria-hidden="true">
+    <path d="M 0,0 L 382,0 C 402,160 618,220 606,395 C 598,500 545,545 480,580 L 0,580 Z" fill="#F6F8F7"/>
+  </svg>
   <div class="login-left">
     <div style="display:flex;align-items:center;gap:10px;">
-      <div class="logo" style="width:38px;height:38px;font-size:18px;">K</div>
+      <div class="logo" style="width:40px;height:40px;font-size:18px;">K</div>
       <div>
         <div style="font-family:'Plus Jakarta Sans',sans-serif;font-weight:800;font-size:16px;color:var(--ink);">kanakkan</div>
         <div style="font-size:11px;color:var(--muted);">Personal CFO &amp; ML Lab</div>
       </div>
     </div>
-    <div style="text-align:center;padding:18px 0;">
-      <svg viewBox="0 0 260 190" width="240" height="175" aria-hidden="true">
-        <path d="M35,125 C15,75 55,22 128,25 C205,28 242,72 225,125 C208,175 55,175 35,125 Z" fill="#DCEEEB"/>
-        <rect x="65" y="102" width="26" height="46" rx="8" fill="#0F766E"/>
-        <rect x="104" y="76" width="26" height="72" rx="8" fill="#0B4F4A"/>
-        <rect x="143" y="52" width="26" height="96" rx="8" fill="#D49B35"/>
-        <path d="M68,90 L115,62 L156,42 L192,28" fill="none" stroke="#083B37" stroke-width="4" stroke-linecap="round"/>
-        <circle cx="192" cy="28" r="7" fill="#D49B35"/>
-        <circle cx="195" cy="128" r="22" fill="#0F766E"/>
-        <text x="195" y="135" text-anchor="middle" fill="#fff" font-size="22" font-weight="800" font-family="Plus Jakarta Sans,sans-serif">₹</text>
+    <div style="text-align:center;padding:12px 0;">
+      <svg viewBox="0 0 360 250" width="330" height="230" aria-hidden="true">
+        <path d="M72,82 C108,58 128,22 178,20 C228,18 272,52 292,92 C314,136 322,190 282,218 C242,244 188,232 146,240 C102,248 56,232 40,188 C24,142 32,108 72,82 Z" fill="#DCEEEB"/>
+        <ellipse cx="176" cy="136" rx="92" ry="52" transform="rotate(-6 176 136)" fill="#BDDCD6" opacity="0.7"/>
+        <circle cx="84" cy="36" r="13" fill="#E3F0EE"/>
+        <circle cx="305" cy="168" r="16" fill="#E3F0EE"/>
+        <rect x="96" y="128" width="32" height="58" rx="9" fill="#0F766E"/>
+        <rect x="142" y="96" width="32" height="90" rx="9" fill="#0B4F4A"/>
+        <rect x="188" y="66" width="32" height="120" rx="9" fill="#D49B35"/>
+        <path d="M100,114 L156,82 L204,56 L246,36" fill="none" stroke="#083B37" stroke-width="4.5" stroke-linecap="round"/>
+        <circle cx="246" cy="36" r="8" fill="#D49B35"/>
+        <circle cx="256" cy="162" r="26" fill="#0F766E"/>
+        <text x="256" y="170" text-anchor="middle" fill="#fff" font-size="25" font-weight="800" font-family="Plus Jakarta Sans,sans-serif">₹</text>
       </svg>
-      <h3 style="color:var(--ink);margin-top:4px;">Smart Money Clarity</h3>
-      <div class="muted" style="max-width:280px;margin:6px auto 0;">100% real Supabase data • Encrypted per-user ML classifier &amp; Goal forecaster.</div>
+      <h3 style="color:var(--ink);margin-top:2px;font-size:20px;">Smart Money Clarity</h3>
+      <div class="muted" style="max-width:300px;margin:6px auto 0;">100% real Supabase data • Encrypted per-user ML classifier &amp; Goal forecaster.</div>
     </div>
     <div class="muted">Zero raw SMS uploaded • Row-Level Security</div>
-    <svg class="login-wave" viewBox="0 0 110 600" preserveAspectRatio="none" aria-hidden="true">
-      <path d="M18,0 C75,140 -10,250 48,380 C88,470 55,545 85,600 L110,600 L110,0 Z" fill="#0B4F4A"/>
-    </svg>
   </div>
   <div class="login-right">
-    <h2 style="font-size:28px;margin-bottom:6px;">Login</h2>
-    <div style="font-size:12.5px;color:rgba(255,255,255,0.75);margin-bottom:14px;">Sign in with your Kanakkan Supabase account</div>
-    <label>Supabase Email</label>
-    <input id="email" type="email" placeholder="your@email.com" />
-    <label>Password</label>
-    <input id="password" type="password" placeholder="••••••••" onkeydown="if(event.key==='Enter')syncAndTrain()" />
-    <button class="login-btn" onclick="syncAndTrain()">Login &amp; Sync</button>
-    <div id="loginStatus" style="margin-top:12px;font-size:12.5px;color:#CCFBF1;min-height:18px;"></div>
+    <div style="height:12px;"></div>
+    <div class="login-form-box">
+      <h2 style="font-size:34px;margin-bottom:6px;">Login</h2>
+      <div style="font-size:12.5px;color:rgba(255,255,255,0.75);margin-bottom:16px;">Sign in with your Kanakkan account</div>
+      <label>Supabase Email</label>
+      <input id="email" type="email" placeholder="Enter your email" />
+      <label>Password</label>
+      <input id="password" type="password" placeholder="Enter your password" onkeydown="if(event.key==='Enter')syncAndTrain()" />
+      <button class="login-btn" onclick="syncAndTrain()">Login &amp; Sync</button>
+      <div id="loginStatus" style="margin-top:12px;font-size:12.5px;color:#CCFBF1;min-height:18px;"></div>
+    </div>
+    <div style="text-align:right;font-size:11px;color:rgba(255,255,255,0.6);">Kanakkan CFO Lab • Encrypted Storage</div>
   </div>
 </div>
 
