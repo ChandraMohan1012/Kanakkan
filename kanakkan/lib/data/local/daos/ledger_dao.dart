@@ -596,6 +596,12 @@ class LedgerDao {
       if (dup == null || target == null || dup.isDeleted || target.isDeleted) {
         return;
       }
+      if (dup.accountId != target.accountId ||
+          dup.type != target.type ||
+          dup.amountPaise != target.amountPaise ||
+          dup.type == 'transfer') {
+        throw StateError('Review both account entries before merging.');
+      }
 
       // Attach any missing UPI/SMS metadata from duplicate onto target
       await (db.update(
@@ -933,6 +939,68 @@ class LedgerDao {
     );
   }
 
+  Future<void> _queueMatch({
+    required String hash,
+    required String source,
+    required String type,
+    required int amountPaise,
+    required DateTime timestamp,
+    required String payee,
+  }) async {
+    await db.into(db.unreadableSms).insert(
+          UnreadableSmsCompanion.insert(
+            id: 'review-$hash',
+            sender: 'REVIEW-$source',
+            body: '$type | $amountPaise paise | $payee',
+            receivedAt: timestamp,
+          ),
+          mode: InsertMode.insertOrIgnore,
+        );
+  }
+
+  Future<void> resolveCapture({
+    required String id,
+    required bool keep,
+    required String accountId,
+    required String type,
+    required int amountPaise,
+    required String payee,
+  }) async {
+    await db.transaction(() async {
+      final row = await (db.select(
+        db.unreadableSms,
+      )..where((r) => r.id.equals(id))).getSingleOrNull();
+      if (row == null ||
+          !id.startsWith('review-') ||
+          !row.sender.startsWith('REVIEW-') ||
+          row.status != 'pending') {
+        return;
+      }
+      if (keep) {
+        if (amountPaise <= 0 || !{'credit', 'debit'}.contains(type)) {
+          throw ArgumentError('Invalid reviewed payment');
+        }
+        final account = await (db.select(db.accounts)
+              ..where(
+                (a) =>
+                    a.id.equals(accountId) &
+                    a.isDeleted.equals(false) &
+                    a.isActive.equals(true),
+              ))
+            .getSingleOrNull();
+        if (account == null) throw StateError('Select an active account');
+        await addTransaction(
+          accountId: accountId,
+          type: type,
+          amountPaise: amountPaise,
+          payee: payee,
+          timestamp: row.receivedAt,
+        );
+      }
+      await updateUnreadableSmsStatus(id, keep ? 'resolved' : 'ignored');
+    });
+  }
+
   /// Atomically records a parsed SMS transaction, deduplicating by [dedupeHash],
   /// matching/updating the bank account, and auto-tagging via PayeeRules.
   /// Returns true if inserted, false if skipped as duplicate.
@@ -973,6 +1041,14 @@ class LedgerDao {
               ))
               .get();
       if (_hasCrossSourceMatch(recentSame, payee, incomingUpiVpa: upiVpa)) {
+        await _queueMatch(
+          hash: dedupeHash,
+          source: 'sms',
+          type: type,
+          amountPaise: amountPaise,
+          timestamp: timestamp,
+          payee: payee,
+        );
         return false;
       }
 
@@ -1177,6 +1253,14 @@ class LedgerDao {
               ))
               .get();
       if (_hasCrossSourceMatch(recentSms, payee, incomingUpiVpa: upiVpa)) {
+        await _queueMatch(
+          hash: dedupeHash,
+          source: 'gpay',
+          type: type,
+          amountPaise: amountPaise,
+          timestamp: timestamp,
+          payee: payee,
+        );
         return false;
       }
 
