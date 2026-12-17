@@ -524,7 +524,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     h1, h2, h3, h4 { font-family: 'Plus Jakarta Sans', sans-serif; margin: 0; }
     .shell {
       width: 100%; margin: 0; background: var(--canvas);
-      border-radius: 0; display: flex; min-height: 100vh;
+      border-radius: 0; display: flex; height: 100vh;
       overflow: hidden;
     }
     .sidebar {
@@ -576,7 +576,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     .nav-btn:hover { color: #fff; }
     .nav-btn.active { color: var(--teal-deep); font-weight: 700; }
     .side-foot { padding-right: 18px; font-size: 11.5px; color: rgba(255,255,255,0.72); }
-    .main { flex: 1; padding: 22px 24px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+    .main { flex: 1; padding: 20px 24px; min-width: 0; display: flex; flex-direction: column; gap: 14px; height: 100vh; overflow-y: auto; }
     .pill-bar {
       background: var(--surface); border-radius: 20px; padding: 14px 16px;
       box-shadow: 0 8px 24px rgba(15, 20, 19, 0.05);
@@ -601,7 +601,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     button.teal:hover { background: var(--teal-deep); }
     button.ghost { background: #E2ECEA; color: var(--teal-deep); padding: 7px 13px; font-size: 12px; }
     .split { display: grid; grid-template-columns: 1.65fr 1fr; gap: 16px; align-items: start; }
-    .split-even { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+    .scroll-box { max-height: 360px; overflow-y: auto; padding-right: 4px; }
+    .stack-col { display: flex; flex-direction: column; gap: 16px; }
     .topbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
     .stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 12px; }
     .stat-box { background: #F8FAFC; border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px; }
@@ -648,13 +649,14 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     .bad { color: var(--bad); font-weight: 700; }
     @media (max-width: 860px) {
       body { padding: 0; }
-      .shell { flex-direction: column; border-radius: 0; }
+      .shell { flex-direction: column; border-radius: 0; height: auto; min-height: 100vh; }
+      .main { height: auto; overflow-y: visible; }
       .sidebar { width: 100%; padding: 14px 16px; }
       .nav { flex-direction: row; flex-wrap: wrap; gap: 6px; }
       .nav-indicator { display: none; }
       .nav-btn { border-radius: 18px; padding: 8px 12px; height: auto; }
       .nav-btn.active { background: var(--canvas); }
-      .split, .split-even, .stat-grid { grid-template-columns: 1fr; }
+      .split, .stat-grid { grid-template-columns: 1fr; }
       .login-card { flex-direction: column; }
       .login-left, .login-right { width: 100%; padding: 28px 24px; }
       .login-left { background: #F6F8F7; }
@@ -787,7 +789,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             <h3>Recent Activity</h3>
             <span id="homeTxnMeta" class="muted">Latest synced transactions</span>
           </div>
-          <div id="homeRecentList" style="margin-top:10px;">
+          <div id="homeRecentList" class="scroll-box" style="margin-top:10px;">
             <div class="muted">No transactions synced yet.</div>
           </div>
         </div>
@@ -871,7 +873,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     </div>
 
     <div id="tab2" class="hidden">
-      <div class="split-even">
+      <div class="stack-col">
         <div id="cfoGoal" class="card">
           <h3>Mode 1: Buy a Goal (Bike / Laptop / Phone)</h3>
           <div class="row" style="margin-top:10px;">
@@ -921,11 +923,11 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       <div class="split">
         <div class="card">
           <h3>Feature Usage (Local IST Days: Used vs Unused)</h3>
-          <div id="monUsage" class="muted" style="margin-top:8px;">No data loaded yet.</div>
+          <div id="monUsage" class="muted scroll-box" style="max-height:290px;margin-top:8px;">No data loaded yet.</div>
         </div>
         <div class="card">
-          <h3>Cloud Balance & Data Audit (Read-Only)</h3>
-          <div id="monAudit" class="muted" style="margin-top:8px;">No data loaded yet.</div>
+          <h3>Cloud Balance &amp; Data Audit (Read-Only)</h3>
+          <div id="monAudit" class="muted scroll-box" style="max-height:290px;margin-top:8px;">No data loaded yet.</div>
         </div>
       </div>
     </div>
