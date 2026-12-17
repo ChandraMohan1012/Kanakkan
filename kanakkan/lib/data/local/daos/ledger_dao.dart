@@ -1380,44 +1380,82 @@ class LedgerDao {
 
   Future<void> markBundleSynced(UnsyncedBundle bundle) async {
     await db.transaction(() async {
-      if (bundle.userSettings != null) {
+      // Compare complete snapshots inside the transaction. Drift stores time
+      // to seconds, so timestamps alone can miss edits during an upload.
+      final current = await getUnsyncedBundle();
+      if (bundle.userSettings != null &&
+          bundle.userSettings == current.userSettings) {
         await (db.update(db.userSettings)..where((t) => t.id.equals('default')))
             .write(const UserSettingsCompanion(isSynced: Value(true)));
       }
       if (bundle.accounts.isNotEmpty) {
-        final ids = bundle.accounts.map((e) => e.id).toList();
-        await (db.update(db.accounts)..where((t) => t.id.isIn(ids)))
-            .write(const AccountsCompanion(isSynced: Value(true)));
+        final pending = current.accounts.toSet();
+        final ids = bundle.accounts
+            .where(pending.contains)
+            .map((e) => e.id)
+            .toList();
+        await (db.update(db.accounts)..where((t) => t.id.isIn(ids))).write(
+          const AccountsCompanion(isSynced: Value(true)),
+        );
       }
       if (bundle.cycles.isNotEmpty) {
-        final ids = bundle.cycles.map((e) => e.id).toList();
-        await (db.update(db.salaryCycles)..where((t) => t.id.isIn(ids)))
-            .write(const SalaryCyclesCompanion(isSynced: Value(true)));
+        final pending = current.cycles.toSet();
+        final ids = bundle.cycles
+            .where(pending.contains)
+            .map((e) => e.id)
+            .toList();
+        await (db.update(db.salaryCycles)..where((t) => t.id.isIn(ids))).write(
+          const SalaryCyclesCompanion(isSynced: Value(true)),
+        );
       }
       if (bundle.rules.isNotEmpty) {
-        final ids = bundle.rules.map((e) => e.id).toList();
-        await (db.update(db.payeeRules)..where((t) => t.id.isIn(ids)))
-            .write(const PayeeRulesCompanion(isSynced: Value(true)));
+        final pending = current.rules.toSet();
+        final ids = bundle.rules
+            .where(pending.contains)
+            .map((e) => e.id)
+            .toList();
+        await (db.update(db.payeeRules)..where((t) => t.id.isIn(ids))).write(
+          const PayeeRulesCompanion(isSynced: Value(true)),
+        );
       }
       if (bundle.transactions.isNotEmpty) {
-        final ids = bundle.transactions.map((e) => e.id).toList();
-        await (db.update(db.transactions)..where((t) => t.id.isIn(ids)))
-            .write(const TransactionsCompanion(isSynced: Value(true)));
+        final pending = current.transactions.toSet();
+        final ids = bundle.transactions
+            .where(pending.contains)
+            .map((e) => e.id)
+            .toList();
+        await (db.update(db.transactions)..where((t) => t.id.isIn(ids))).write(
+          const TransactionsCompanion(isSynced: Value(true)),
+        );
       }
       if (bundle.bills.isNotEmpty) {
-        final ids = bundle.bills.map((e) => e.id).toList();
+        final pending = current.bills.toSet();
+        final ids = bundle.bills
+            .where(pending.contains)
+            .map((e) => e.id)
+            .toList();
         await (db.update(db.recurringBills)..where((t) => t.id.isIn(ids)))
             .write(const RecurringBillsCompanion(isSynced: Value(true)));
       }
       if (bundle.friendLoans.isNotEmpty) {
-        final ids = bundle.friendLoans.map((e) => e.id).toList();
-        await (db.update(db.friendLoans)..where((t) => t.id.isIn(ids)))
-            .write(const FriendLoansCompanion(isSynced: Value(true)));
+        final pending = current.friendLoans.toSet();
+        final ids = bundle.friendLoans
+            .where(pending.contains)
+            .map((e) => e.id)
+            .toList();
+        await (db.update(db.friendLoans)..where((t) => t.id.isIn(ids))).write(
+          const FriendLoansCompanion(isSynced: Value(true)),
+        );
       }
       if (bundle.categories.isNotEmpty) {
-        final ids = bundle.categories.map((e) => e.id).toList();
-        await (db.update(db.categories)..where((t) => t.id.isIn(ids)))
-            .write(const CategoriesCompanion(isSynced: Value(true)));
+        final pending = current.categories.toSet();
+        final ids = bundle.categories
+            .where(pending.contains)
+            .map((e) => e.id)
+            .toList();
+        await (db.update(db.categories)..where((t) => t.id.isIn(ids))).write(
+          const CategoriesCompanion(isSynced: Value(true)),
+        );
       }
     });
   }
@@ -1435,14 +1473,23 @@ class LedgerDao {
     int applied = 0;
     await db.transaction(() async {
       if (remoteUserSetting != null) {
-        final existing = await (db.select(db.userSettings)
-              ..where((t) => t.id.equals('default')))
-            .getSingleOrNull();
-        final shouldApplyRemote = existing == null ||
+        final existing = await (db.select(
+          db.userSettings,
+        )..where((t) => t.id.equals('default'))).getSingleOrNull();
+        final shouldApplyRemote =
+            existing == null ||
             (!existing.onboardingCompleted &&
                 remoteUserSetting.onboardingCompleted.value) ||
             (remoteUserSetting.onboardingCompleted.value &&
-                remoteUserSetting.updatedAt.value.isAfter(existing.updatedAt));
+                (remoteUserSetting.updatedAt.value.isAfter(
+                      existing.updatedAt,
+                    ) ||
+                    (existing.isSynced &&
+                        remoteUserSetting.updatedAt.value.isAtSameMomentAs(
+                          existing.updatedAt,
+                        ) &&
+                        existing.copyWithCompanion(remoteUserSetting) !=
+                            existing)));
         if (shouldApplyRemote) {
           final mergedSettings = remoteUserSetting.copyWith(
             trackingStartAt: Value(
@@ -1454,71 +1501,94 @@ class LedgerDao {
         }
       }
       for (final acc in remoteAccounts) {
-        final existing = await (db.select(db.accounts)
-              ..where((t) => t.id.equals(acc.id.value)))
-            .getSingleOrNull();
+        final existing = await (db.select(
+          db.accounts,
+        )..where((t) => t.id.equals(acc.id.value))).getSingleOrNull();
         if (existing == null ||
-            acc.updatedAt.value.isAfter(existing.updatedAt)) {
+            (acc.updatedAt.value.isAfter(existing.updatedAt) ||
+                (existing.isSynced &&
+                    acc.updatedAt.value.isAtSameMomentAs(existing.updatedAt) &&
+                    existing.copyWithCompanion(acc) != existing))) {
           await db.into(db.accounts).insertOnConflictUpdate(acc);
           applied++;
         }
       }
       for (final cycle in remoteCycles) {
-        final existing = await (db.select(db.salaryCycles)
-              ..where((t) => t.id.equals(cycle.id.value)))
-            .getSingleOrNull();
+        final existing = await (db.select(
+          db.salaryCycles,
+        )..where((t) => t.id.equals(cycle.id.value))).getSingleOrNull();
         if (existing == null ||
-            cycle.updatedAt.value.isAfter(existing.updatedAt)) {
+            (cycle.updatedAt.value.isAfter(existing.updatedAt) ||
+                (existing.isSynced &&
+                    cycle.updatedAt.value.isAtSameMomentAs(
+                      existing.updatedAt,
+                    ) &&
+                    existing.copyWithCompanion(cycle) != existing))) {
           await db.into(db.salaryCycles).insertOnConflictUpdate(cycle);
           applied++;
         }
       }
       for (final cat in remoteCategories) {
-        final existing = await (db.select(db.categories)
-              ..where((t) => t.id.equals(cat.id.value)))
-            .getSingleOrNull();
+        final existing = await (db.select(
+          db.categories,
+        )..where((t) => t.id.equals(cat.id.value))).getSingleOrNull();
         if (existing == null ||
-            cat.updatedAt.value.isAfter(existing.updatedAt)) {
+            (cat.updatedAt.value.isAfter(existing.updatedAt) ||
+                (existing.isSynced &&
+                    cat.updatedAt.value.isAtSameMomentAs(existing.updatedAt) &&
+                    existing.copyWithCompanion(cat) != existing))) {
           await db.into(db.categories).insertOnConflictUpdate(cat);
           applied++;
         }
       }
       for (final rule in remoteRules) {
-        final existing = await (db.select(db.payeeRules)
-              ..where((t) => t.id.equals(rule.id.value)))
-            .getSingleOrNull();
+        final existing = await (db.select(
+          db.payeeRules,
+        )..where((t) => t.id.equals(rule.id.value))).getSingleOrNull();
         if (existing == null ||
-            rule.updatedAt.value.isAfter(existing.updatedAt)) {
+            (rule.updatedAt.value.isAfter(existing.updatedAt) ||
+                (existing.isSynced &&
+                    rule.updatedAt.value.isAtSameMomentAs(existing.updatedAt) &&
+                    existing.copyWithCompanion(rule) != existing))) {
           await db.into(db.payeeRules).insertOnConflictUpdate(rule);
           applied++;
         }
       }
       for (final txn in remoteTxns) {
-        final existing = await (db.select(db.transactions)
-              ..where((t) => t.id.equals(txn.id.value)))
-            .getSingleOrNull();
+        final existing = await (db.select(
+          db.transactions,
+        )..where((t) => t.id.equals(txn.id.value))).getSingleOrNull();
         if (existing == null ||
-            txn.updatedAt.value.isAfter(existing.updatedAt)) {
+            (txn.updatedAt.value.isAfter(existing.updatedAt) ||
+                (existing.isSynced &&
+                    txn.updatedAt.value.isAtSameMomentAs(existing.updatedAt) &&
+                    existing.copyWithCompanion(txn) != existing))) {
           await db.into(db.transactions).insertOnConflictUpdate(txn);
           applied++;
         }
       }
       for (final bill in remoteBills) {
-        final existing = await (db.select(db.recurringBills)
-              ..where((t) => t.id.equals(bill.id.value)))
-            .getSingleOrNull();
+        final existing = await (db.select(
+          db.recurringBills,
+        )..where((t) => t.id.equals(bill.id.value))).getSingleOrNull();
         if (existing == null ||
-            bill.updatedAt.value.isAfter(existing.updatedAt)) {
+            (bill.updatedAt.value.isAfter(existing.updatedAt) ||
+                (existing.isSynced &&
+                    bill.updatedAt.value.isAtSameMomentAs(existing.updatedAt) &&
+                    existing.copyWithCompanion(bill) != existing))) {
           await db.into(db.recurringBills).insertOnConflictUpdate(bill);
           applied++;
         }
       }
       for (final loan in remoteFriendLoans) {
-        final existing = await (db.select(db.friendLoans)
-              ..where((t) => t.id.equals(loan.id.value)))
-            .getSingleOrNull();
+        final existing = await (db.select(
+          db.friendLoans,
+        )..where((t) => t.id.equals(loan.id.value))).getSingleOrNull();
         if (existing == null ||
-            loan.updatedAt.value.isAfter(existing.updatedAt)) {
+            (loan.updatedAt.value.isAfter(existing.updatedAt) ||
+                (existing.isSynced &&
+                    loan.updatedAt.value.isAtSameMomentAs(existing.updatedAt) &&
+                    existing.copyWithCompanion(loan) != existing))) {
           await db.into(db.friendLoans).insertOnConflictUpdate(loan);
           applied++;
         }

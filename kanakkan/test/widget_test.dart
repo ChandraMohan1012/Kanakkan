@@ -195,13 +195,15 @@ void main() {
             SupabaseSyncService(dao: fakeDao, isConfiguredOverride: false),
           ),
         ],
-        child: const KanakkanApp(),
+        child: const KanakkanApp(requireUnlock: false),
       ),
     );
     await tester.pumpAndSettle();
 
-    // Step 1: Name
-    expect(find.text('Welcome to Kanakkan'), findsOneWidget);
+    // Let the splash screen's final delay expire. Offline setup skips cloud login.
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(find.text('What should we call you?'), findsOneWidget);
     await tester.enterText(find.byType(TextFormField).first, 'Chandru');
     await tester.tap(find.text('Continue'));
     await tester.pumpAndSettle();

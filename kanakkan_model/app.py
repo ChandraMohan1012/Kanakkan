@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import threading
 import time
@@ -10,9 +9,10 @@ from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-import joblib
+import model_store
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
+from supabase_loader import refresh_session
 from pydantic import BaseModel
 
 from cfo_engine import (
@@ -21,7 +21,7 @@ from cfo_engine import (
     forecast_wealth_comparison,
 )
 from supabase_loader import authenticate_user, fetch_real_user_snapshot
-from train import build_feature_text, get_user_artifact_paths, train_and_verify
+from train import build_feature_text, train_and_verify
 
 app = FastAPI(title="Kanakkan CFO", version="1.0.0")
 
@@ -111,17 +111,49 @@ def health() -> dict[str, str]:
     return {"status": "ok", "service": "kanakkan-cfo"}
 
 
+class RefreshPayload(BaseModel):
+    refresh_token: str
+
+
+def _session_response(session) -> JSONResponse:
+    if not session or not session.refresh_token:
+        raise PermissionError("Session unavailable")
+    return JSONResponse({
+        "access_token": session.access_token,
+        "refresh_token": session.refresh_token,
+        "expires_in": session.expires_in,
+        "user_id": session.user.id,
+        "email": session.user.email,
+    }, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/auth/refresh")
+def api_refresh(payload: RefreshPayload, request: Request) -> JSONResponse:
+    _check_rate_limit("refresh", request.client.host if request.client else "anon", 30)
+    try:
+        return _session_response(refresh_session(payload.refresh_token))
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail="Session expired. Sign in again.") from exc
+
+
 @app.post("/api/auth/login")
-def api_login(payload: AuthPayload, request: Request) -> dict[str, Any]:
+def api_login(payload: AuthPayload, request: Request) -> JSONResponse:
     _check_rate_limit("login", request.client.host if request.client else "anon", 15)
     bearer, email, password = _require_auth_inputs(payload, None)
     try:
-        _, uid, user_email, token = authenticate_user(
+        client, _, _, _ = authenticate_user(
             bearer_token=bearer, email=email, password=password
         )
-        return {"access_token": token, "user_id": uid, "email": user_email}
+        return _session_response(client.auth.get_session())
     except Exception as exc:
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
+        raise HTTPException(status_code=401, detail="Sign-in failed.") from exc
+
+
+def _load_artifacts(uid: str):
+    try:
+        return model_store.load(uid)
+    except model_store.StorageError as exc:
+        raise HTTPException(status_code=503, detail="Model storage unavailable.") from exc
 
 
 @app.post("/api/scorecard")
@@ -136,10 +168,8 @@ def get_scorecard(
         )
     except Exception as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
-    _, scorecard_path = get_user_artifact_paths(uid)
-    if scorecard_path.exists():
-        return json.loads(scorecard_path.read_text(encoding="utf-8"))
-    return {"status": "not_trained", "rows": [], "accuracy_pct": None}
+    card, _ = _load_artifacts(uid)
+    return card or {"status": "not_trained", "rows": [], "accuracy_pct": None}
 
 
 @app.post("/api/train")
@@ -152,6 +182,8 @@ def api_train(
     bearer, email, password = _require_auth_inputs(payload, authorization)
     try:
         return train_and_verify(email=email, password=password, bearer_token=bearer)
+    except model_store.StorageError as exc:
+        raise HTTPException(status_code=503, detail="Cannot save model.") from exc
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     except Exception as exc:
@@ -213,13 +245,12 @@ def api_predict(
         )
     except Exception as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
-    model_path, _ = get_user_artifact_paths(uid)
-    if not model_path.exists():
+    _, model = _load_artifacts(uid)
+    if model is None:
         raise HTTPException(
             status_code=400,
             detail="Model not trained yet. Click 'Sync & Train on Real Data' first.",
         )
-    model = joblib.load(model_path)
     now = datetime.now()
     # Adjust weekday to match is_weekend flag for feature building
     target_weekday = 5 if payload.is_weekend else 2
@@ -599,50 +630,87 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     document.getElementById('modeBtn1').classList.toggle('active', n === 1);
     document.getElementById('modeBtn2').classList.toggle('active', n === 2);
   }
+  // Only interpolate text or quoted class names. Keep all markup static.
+  function markup(parts, ...values) {
+    const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+    return values.reduce((html, value, i) =>
+      html + String(value).replace(/[&<>"']/g, c => entities[c]) + parts[i + 1], parts[0]);
+  }
   function renderScorecard(d) {
     const sum = document.getElementById('scoreSummary');
     const tbl = document.getElementById('scoreTable');
     const tbody = tbl.querySelector('tbody');
-    tbody.innerHTML = '';
+    tbody.replaceChildren();
     if (d.status !== 'trained') {
       sum.textContent = d.message || 'Not trained yet.';
       tbl.classList.add('hidden');
       return;
     }
     const f1 = d.macro_f1_pct != null ? ` • Macro F1: ${d.macro_f1_pct}%` : '';
-    sum.innerHTML = `<span class="pill">Accuracy: ${d.accuracy_pct}% (${d.matched_count}/${d.tested_count})${f1}</span> &nbsp; ${d.evaluation_method} • Real tagged debits: ${d.tagged_debits_count}`;
+    sum.innerHTML = markup`<span class="pill">Accuracy: ${d.accuracy_pct}% (${d.matched_count}/${d.tested_count})${f1}</span> &nbsp; ${d.evaluation_method} • Real tagged debits: ${d.tagged_debits_count}`;
     tbl.classList.remove('hidden');
     for (const r of d.rows) {
-      tbody.innerHTML += `<tr><td>${r.payee}</td><td>₹${r.amount_inr}</td><td>${r.actual}</td><td>${r.predicted}</td><td>${r.confidence_pct}%</td><td class="${r.match ? 'ok' : 'bad'}">${r.match ? '✓' : '✗'}</td></tr>`;
+      const row = tbody.insertRow();
+      for (const value of [r.payee, '₹' + r.amount_inr, r.actual, r.predicted, r.confidence_pct + '%']) {
+        row.insertCell().textContent = value;
+      }
+      const result = row.insertCell();
+      result.className = r.match ? 'ok' : 'bad';
+      result.textContent = r.match ? '✓' : '✗';
     }
   }
-  let authJwt = null;
-  function authHeaders() {
-    const h = {'Content-Type': 'application/json'};
-    if (authJwt) h['Authorization'] = 'Bearer ' + authJwt;
-    return h;
+  // Keep both tokens in memory. Share a single rotation across parallel requests.
+  let session = null, pendingAuth = null;
+  async function ensureAuth(force = false) {
+    if (pendingAuth) return pendingAuth;
+    if (session && !force && Date.now() < session.until) return session;
+    pendingAuth = (async () => {
+      const previous = session;
+      const body = previous ? {refresh_token:previous.refresh_token} : creds();
+      if (!previous && !body.email && !hasEnv) throw new Error('Enter Supabase email and password.');
+      const res = await fetch(previous ? '/api/auth/refresh' : '/api/auth/login', {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)
+      });
+      if (!res.ok) {
+        if (res.status === 401) session = null;
+        throw new Error(previous ? 'Refresh failed. Sign in again.' : 'Sign-in failed.');
+      }
+      const data = await res.json();
+      if (!data.access_token || !data.refresh_token || (previous && previous.user_id !== data.user_id)) {
+        session = null;
+        throw new Error('Invalid session. Sign in again.');
+      }
+      document.getElementById('password').value = '';
+      session = {...data, until: Date.now() + Math.max(0, (data.expires_in || 3600)-60)*1000};
+      return session;
+    })();
+    try { return await pendingAuth; } finally { pendingAuth = null; }
   }
-  async function ensureAuth() {
-    if (authJwt) return true;
-    const c = creds();
-    if (!c.email && !hasEnv) throw new Error('Enter Supabase email and password.');
-    const res = await fetch('/api/auth/login', {
-      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(c)
-    });
-    const d = await res.json();
-    if (!res.ok) throw new Error(d.detail || 'Login failed');
-    authJwt = d.access_token;
-    return true;
+  async function authFetch(url, options) {
+    const send = s => fetch(url, {...options, headers:{
+      'Content-Type':'application/json', Authorization:'Bearer ' + s.access_token
+    }});
+    const initial = await ensureAuth();
+    const response = await send(initial);
+    if (response.status !== 401 || !session || session.user_id !== initial.user_id) return response;
+    try {
+      const next = session === initial ? await ensureAuth(true) : session;
+      if (next.user_id !== initial.user_id) return response;
+      const retry = await send(next);
+      if (retry.status === 401 && session === next) session = null;
+      return retry;
+    } catch (_) { return response; }
   }
   async function syncAndTrain() {
     const st = document.getElementById('syncStatus');
     st.textContent = 'Signing in & training on real Supabase data...';
     try {
-      authJwt = null;
+      if (pendingAuth) await pendingAuth;
+      if (creds().email || (session && document.getElementById('email').value.trim().toLowerCase() !== session.email && !hasEnv)) session = null;
       await ensureAuth();
       const [trRes, snRes] = await Promise.all([
-        fetch('/api/train', { method:'POST', headers: authHeaders(), body: JSON.stringify({}) }),
-        fetch('/api/snapshot', { method:'POST', headers: authHeaders(), body: JSON.stringify({}) })
+        authFetch('/api/train', { method:'POST', body: JSON.stringify({}) }),
+        authFetch('/api/snapshot', { method:'POST', body: JSON.stringify({}) })
       ]);
       const tr = await trRes.json();
       const sn = await snRes.json();
@@ -664,9 +732,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   }
   async function testPredict() {
     const out = document.getElementById('predResult');
-    try { await ensureAuth(); } catch (e) { out.innerHTML = `<span class="bad">${e.message}</span>`; return; }
-    const res = await fetch('/api/predict', {
-      method:'POST', headers: authHeaders(),
+    try { await ensureAuth(); } catch (e) { out.innerHTML = markup`<span class="bad">${e.message}</span>`; return; }
+    const res = await authFetch('/api/predict', {
+      method:'POST',
       body: JSON.stringify({
         payee: document.getElementById('pPayee').value,
         amount_inr: Number(document.getElementById('pAmt').value || 0),
@@ -674,8 +742,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       })
     });
     const d = await res.json();
-    if (!res.ok) { out.innerHTML = `<span class="bad">${d.detail}</span>`; return; }
-    out.innerHTML = `<span class="pill">Predicted: ${d.predicted_bucket.toUpperCase()} (${d.confidence_pct}%)</span>`;
+    if (!res.ok) { out.innerHTML = markup`<span class="bad">${d.detail}</span>`; return; }
+    out.innerHTML = markup`<span class="pill">Predicted: ${d.predicted_bucket.toUpperCase()} (${d.confidence_pct}%)</span>`;
   }
   async function runGoal() {
     const res = await fetch('/api/forecast/goal', {
@@ -691,7 +759,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       })
     });
     const d = await res.json();
-    document.getElementById('goalOut').innerHTML = `
+    document.getElementById('goalOut').innerHTML = markup`
       <div><b>${d.item_name}</b> • Progress: <b>${d.progress_pct}%</b></div>
       <div>Plain Saving: <b>${d.months_plain ?? '∞'} months</b> • With ${d.annual_return_pct}% RD: <b>${d.months_with_return ?? '∞'} months</b></div>
       <div>With ₹${document.getElementById('gCut').value}/day cut (₹${d.boost_monthly_saving}/mo): <b>${d.months_with_boost ?? '∞'} months</b> (${d.months_saved_by_boost ?? 0} months faster!)</div>
@@ -708,17 +776,17 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       })
     });
     const d = await res.json();
-    let html = `<table><thead><tr><th>Benchmark</th><th>Rate</th><th>Projected</th><th>Low–High Range</th></tr></thead><tbody>`;
+    let html = markup`<table><thead><tr><th>Benchmark</th><th>Rate</th><th>Projected</th><th>Low–High Range</th></tr></thead><tbody>`;
     for (const b of d.wealth.benchmarks) {
-      html += `<tr><td>${b.name}</td><td>${b.rate_pct}%</td><td><b>₹${b.projected_value.toLocaleString('en-IN')}</b></td><td class="muted">₹${b.low_estimate.toLocaleString('en-IN')} – ₹${b.high_estimate.toLocaleString('en-IN')}</td></tr>`;
+      html += markup`<tr><td>${b.name}</td><td>${b.rate_pct}%</td><td><b>₹${b.projected_value.toLocaleString('en-IN')}</b></td><td class="muted">₹${b.low_estimate.toLocaleString('en-IN')} – ₹${b.high_estimate.toLocaleString('en-IN')}</td></tr>`;
     }
-    html += `</tbody></table><div class="muted" style="margin-top:6px;">${d.wealth.disclaimer}</div>`;
+    html += markup`</tbody></table><div class="muted" style="margin-top:6px;">${d.wealth.disclaimer}</div>`;
     if (d.live_benchmarks.quotes.length) {
-      html += `<div style="margin-top:12px;"><b>Live Indicative Market Units for ₹${d.live_benchmarks.available_inr}:</b></div>`;
+      html += markup`<div style="margin-top:12px;"><b>Live Indicative Market Units for ₹${d.live_benchmarks.available_inr}:</b></div>`;
       for (const q of d.live_benchmarks.quotes) {
-        html += `<div class="muted">• ${q.label} (${q.symbol}): ₹${q.price_inr} → ~<b>${q.indicative_units} units</b></div>`;
+        html += markup`<div class="muted">• ${q.label} (${q.symbol}): ₹${q.price_inr} → ~<b>${q.indicative_units} units</b></div>`;
       }
-      html += `<div class="muted">${d.live_benchmarks.disclaimer}</div>`;
+      html += markup`<div class="muted">${d.live_benchmarks.disclaimer}</div>`;
     }
     document.getElementById('wealthOut').innerHTML = html;
   }
@@ -729,20 +797,20 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   }
   async function loadMonitor() {
     try { await ensureAuth(); } catch (e) {
-      document.getElementById('monSyncMeta').innerHTML = `<span class="bad">${e.message}</span>`;
+      document.getElementById('monSyncMeta').innerHTML = markup`<span class="bad">${e.message}</span>`;
       return;
     }
-    const res = await fetch('/api/monitor', {
-      method: 'POST', headers: authHeaders(), body: JSON.stringify({})
+    const res = await authFetch('/api/monitor', {
+      method: 'POST', body: JSON.stringify({})
     });
     const d = await res.json();
     if (!res.ok) {
-      document.getElementById('monSyncMeta').innerHTML = `<span class="bad">${d.detail || 'Monitor error'}</span>`;
+      document.getElementById('monSyncMeta').innerHTML = markup`<span class="bad">${d.detail || 'Monitor error'}</span>`;
       return;
     }
-    document.getElementById('monSyncMeta').innerHTML = `Last synced from phone: <b>${fmtTs(d.last_synced_at)}</b> • <span class="muted">${d.audit.stale_note}</span>`;
+    document.getElementById('monSyncMeta').innerHTML = markup`Last synced from phone: <b>${fmtTs(d.last_synced_at)}</b> • <span class="muted">${d.audit.stale_note}</span>`;
     const h = d.capture_health;
-    document.getElementById('monHealth').innerHTML = `
+    document.getElementById('monHealth').innerHTML = markup`
       <div class="row">
         <div class="col"><span class="pill">SMS Perm: ${h.sms_permission_granted ? 'ON' : 'OFF/Unknown'}</span></div>
         <div class="col"><span class="pill">Notif Listener: ${h.notif_listener_enabled ? 'ON' : 'OFF/Unknown'}</span></div>
@@ -751,24 +819,24 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       <div class="muted" style="margin-top:8px;">Listener bound: ${fmtTs(h.last_listener_bound_at)} • Last SMS parsed: ${fmtTs(h.last_sms_parsed_at)} • Last UPI notif: ${fmtTs(h.last_upi_parsed_at)}</div>
       <div class="muted" style="margin-top:4px;">${h.hint_note}</div>`;
 
-    let uHtml = `<table><thead><tr><th>Feature</th><th>7 Days</th><th>14 Days</th><th>30 Days</th><th>Status</th></tr></thead><tbody>`;
+    let uHtml = markup`<table><thead><tr><th>Feature</th><th>7 Days</th><th>14 Days</th><th>30 Days</th><th>Status</th></tr></thead><tbody>`;
     for (const f of d.feature_usage) {
-      uHtml += `<tr><td>${f.feature}</td><td>${f.taps_7d}</td><td>${f.taps_14d}</td><td>${f.taps_30d}</td><td class="${f.unused_14d ? 'bad' : 'ok'}">${f.unused_14d ? 'Unused 14d' : 'Active'}</td></tr>`;
+      uHtml += markup`<tr><td>${f.feature}</td><td>${f.taps_7d}</td><td>${f.taps_14d}</td><td>${f.taps_30d}</td><td class="${f.unused_14d ? 'bad' : 'ok'}">${f.unused_14d ? 'Unused 14d' : 'Active'}</td></tr>`;
     }
-    uHtml += `</tbody></table>`;
+    uHtml += markup`</tbody></table>`;
     const da = d.data_activity;
-    uHtml += `<div class="muted" style="margin-top:8px;">Data activity → Sources: ${JSON.stringify(da.transactions_by_source)} • Rules: ${da.payee_rules_count} • Bills: ${da.recurring_bills_count} • Friend Loans: ${da.friend_loans_count}</div>`;
+    uHtml += markup`<div class="muted" style="margin-top:8px;">Data activity → Sources: ${JSON.stringify(da.transactions_by_source)} • Rules: ${da.payee_rules_count} • Bills: ${da.recurring_bills_count} • Friend Loans: ${da.friend_loans_count}</div>`;
     document.getElementById('monUsage').innerHTML = uHtml;
 
     const au = d.audit;
-    let aHtml = `<table><thead><tr><th>Account</th><th>Type</th><th>Cloud Balance</th></tr></thead><tbody>`;
+    let aHtml = markup`<table><thead><tr><th>Account</th><th>Type</th><th>Cloud Balance</th></tr></thead><tbody>`;
     for (const a of au.accounts) {
-      aHtml += `<tr><td>${a.name}</td><td>${a.is_cash ? 'Cash' : 'Bank'}</td><td><b>₹${a.balance_inr.toLocaleString('en-IN')}</b></td></tr>`;
+      aHtml += markup`<tr><td>${a.name}</td><td>${a.is_cash ? 'Cash' : 'Bank'}</td><td><b>₹${a.balance_inr.toLocaleString('en-IN')}</b></td></tr>`;
     }
-    aHtml += `</tbody></table>`;
-    aHtml += `<div style="margin-top:8px;">Untagged debits: <b>${au.untagged_debits}</b> • Possible duplicates (≤5m): <b>${au.possible_duplicates.length}</b></div>`;
+    aHtml += markup`</tbody></table>`;
+    aHtml += markup`<div style="margin-top:8px;">Untagged debits: <b>${au.untagged_debits}</b> • Possible duplicates (≤5m): <b>${au.possible_duplicates.length}</b></div>`;
     for (const dup of au.possible_duplicates) {
-      aHtml += `<div class="muted">• ${dup.payee} ₹${dup.amount_inr} (${fmtTs(dup.timestamp)})</div>`;
+      aHtml += markup`<div class="muted">• ${dup.payee} ₹${dup.amount_inr} (${fmtTs(dup.timestamp)})</div>`;
     }
     document.getElementById('monAudit').innerHTML = aHtml;
   }

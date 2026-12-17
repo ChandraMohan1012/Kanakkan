@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:io';
+
+import 'core/device_lock.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -22,11 +25,22 @@ Future<void> main() async {
       publishableKey: SupabaseSyncService.supabaseAnonKey,
     );
   }
-  runApp(const ProviderScope(child: KanakkanApp()));
+  runApp(
+    ProviderScope(
+      child: KanakkanApp(
+        requireUnlock:
+            Platform.isAndroid ||
+            Platform.isIOS ||
+            Platform.isWindows ||
+            Platform.isMacOS,
+      ),
+    ),
+  );
 }
 
 class KanakkanApp extends ConsumerWidget {
-  const KanakkanApp({super.key});
+  const KanakkanApp({super.key, this.requireUnlock = true});
+  final bool requireUnlock;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -34,6 +48,9 @@ class KanakkanApp extends ConsumerWidget {
 
     return MaterialApp(
       title: 'Kanakkan',
+      builder: requireUnlock
+          ? (context, child) => DeviceLock(child: child!)
+          : null,
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
       darkTheme: AppTheme.darkTheme,
@@ -62,8 +79,10 @@ class _AppGateState extends ConsumerState<AppGate> {
       _authSub = Supabase.instance.client.auth.onAuthStateChange.listen((data) {
         if (data.event == AuthChangeEvent.signedIn) {
           if (mounted) {
-            Navigator.of(context, rootNavigator: true)
-                .popUntil((route) => route.isFirst);
+            Navigator.of(
+              context,
+              rootNavigator: true,
+            ).popUntil((route) => route.isFirst);
           }
           sync.tryBackgroundSync();
         }

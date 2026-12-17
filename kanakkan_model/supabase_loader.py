@@ -30,6 +30,12 @@ class RealUserSnapshot:
     capture_health: dict[str, Any] | None
 
 
+def refresh_session(token: str):
+    url = os.getenv("SUPABASE_URL") or DEFAULT_SUPABASE_URL
+    key = os.getenv("SUPABASE_ANON_KEY") or DEFAULT_SUPABASE_ANON_KEY
+    return create_client(url, key).auth.refresh_session(token).session
+
+
 def authenticate_user(
     bearer_token: str | None = None,
     email: str | None = None,
@@ -47,7 +53,12 @@ def authenticate_user(
 
     token = (bearer_token or "").strip()
     if token:
-        user_res = client.auth.get_user(token)
+        try:
+            user_res = client.auth.get_user(token)
+        except Exception as exc:
+            if str(getattr(exc, "status", "")) in {"401", "403"}:
+                raise PermissionError("Session expired.") from exc
+            raise
         user = getattr(user_res, "user", None)
         if user is None:
             raise PermissionError("Invalid or expired Supabase JWT token.")

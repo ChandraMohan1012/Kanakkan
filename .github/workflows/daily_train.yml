@@ -6,6 +6,11 @@ on:
     - cron: "30 20 * * *"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency: kanakkan-cfo-training
+
 jobs:
   retrain:
     runs-on: ubuntu-latest
@@ -19,21 +24,20 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
       - name: Install dependencies
         run: pip install -r requirements.txt
 
       - name: Train & verify on real Supabase data
         env:
+          CFO_MODEL_STORAGE: supabase
+          CFO_STORAGE_SECRET_KEY: ${{ secrets.CFO_STORAGE_SECRET_KEY }}
+          CFO_MODEL_KEY: ${{ secrets.CFO_MODEL_KEY }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           SUPABASE_EMAIL: ${{ secrets.SUPABASE_EMAIL }}
           SUPABASE_PASSWORD: ${{ secrets.SUPABASE_PASSWORD }}
-        run: python train.py
-
-      - name: Upload scorecard & model artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: kanakkan-cfo-artifacts
-          path: kanakkan_model/artifacts/
+        run: |
+          python model_store.py
+          python train.py

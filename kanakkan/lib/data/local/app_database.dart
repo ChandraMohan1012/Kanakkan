@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
@@ -6,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'tables.dart';
+import 'ledger_encryption.dart';
 
 part 'app_database.g.dart';
 
@@ -30,27 +32,27 @@ class AppDatabase extends _$AppDatabase {
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
-        onCreate: (m) async {
-          await m.createAll();
-          await _seedDefaultData();
-        },
-        onUpgrade: (m, from, to) async {
-          if (from < 2) {
-            await m.createTable(friendLoans);
-          }
-          if (from < 3) {
-            await m.addColumn(transactions, transactions.upiVpa);
-            await m.addColumn(userSettings, userSettings.defaultUpiAccountId);
-            await _seedIncomeCategories();
-          }
-          if (from < 4) {
-            await m.addColumn(userSettings, userSettings.trackingStartAt);
-          }
-        },
-        beforeOpen: (details) async {
-          await customStatement('PRAGMA foreign_keys = ON');
-        },
-      );
+    onCreate: (m) async {
+      await m.createAll();
+      await _seedDefaultData();
+    },
+    onUpgrade: (m, from, to) async {
+      if (from < 2) {
+        await m.createTable(friendLoans);
+      }
+      if (from < 3) {
+        await m.addColumn(transactions, transactions.upiVpa);
+        await m.addColumn(userSettings, userSettings.defaultUpiAccountId);
+        await _seedIncomeCategories();
+      }
+      if (from < 4) {
+        await m.addColumn(userSettings, userSettings.trackingStartAt);
+      }
+    },
+    beforeOpen: (details) async {
+      await customStatement('PRAGMA foreign_keys = ON');
+    },
+  );
 
   Future<void> _seedDefaultData() async {
     final now = DateTime.now();
@@ -122,6 +124,11 @@ LazyDatabase _openConnection() {
   return LazyDatabase(() async {
     final dbFolder = await getApplicationDocumentsDirectory();
     final file = File(p.join(dbFolder.path, 'kanakkan_ledger.sqlite'));
-    return NativeDatabase.createInBackground(file);
+    final key = await ledgerKey(file);
+    await Isolate.run(() => encryptLegacyLedger(file, key));
+    return NativeDatabase.createInBackground(
+      file,
+      setup: (db) => unlockLedger(db, key),
+    );
   });
 }

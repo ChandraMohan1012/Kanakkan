@@ -7,15 +7,11 @@ an 80/20 held-out test split (>=30 samples).
 
 from __future__ import annotations
 
-import json
-import os
-import re
 import threading
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 
-import joblib
+from model_store import publish
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, classification_report
@@ -24,7 +20,6 @@ from sklearn.pipeline import Pipeline
 
 from supabase_loader import RealUserSnapshot, fetch_real_user_snapshot
 
-ARTIFACTS_DIR = Path(__file__).parent / "artifacts"
 _LOCKS_GUARD = threading.Lock()
 _USER_LOCKS: dict[str, threading.Lock] = {}
 
@@ -36,30 +31,6 @@ def _get_user_lock(user_id: str) -> threading.Lock:
             lock = threading.Lock()
             _USER_LOCKS[user_id] = lock
         return lock
-
-
-def _atomic_write_text(path: Path, text: str) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
-
-
-def _atomic_dump_joblib(obj: Any, path: Path) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    joblib.dump(obj, tmp)
-    os.replace(tmp, path)
-
-
-def get_user_artifact_paths(user_id: str) -> tuple[Path, Path]:
-    safe_uid = re.sub(r"[^a-zA-Z0-9_-]", "", user_id)
-    if not safe_uid:
-        raise ValueError("Invalid user_id for artifact storage.")
-    user_dir = ARTIFACTS_DIR / "users" / safe_uid
-    user_dir.mkdir(parents=True, exist_ok=True)
-    return (
-        user_dir / "kanakkan_cfo_model.joblib",
-        user_dir / "scorecard.json",
-    )
 
 
 def build_feature_text(
@@ -127,7 +98,6 @@ def train_and_verify(
     password: str | None = None,
     bearer_token: str | None = None,
 ) -> dict[str, Any]:
-    ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
     snapshot: RealUserSnapshot = fetch_real_user_snapshot(
         email=email, password=password, bearer_token=bearer_token
     )
@@ -136,7 +106,6 @@ def train_and_verify(
 
 
 def _train_for_snapshot(snapshot: RealUserSnapshot) -> dict[str, Any]:
-    model_path, scorecard_path = get_user_artifact_paths(snapshot.user_id)
 
     tagged_debits = [
         t
@@ -159,9 +128,7 @@ def _train_for_snapshot(snapshot: RealUserSnapshot) -> dict[str, Any]:
             "rows": [],
             "trained_at": datetime.now().isoformat(),
         }
-        if model_path.exists():
-            model_path.unlink(missing_ok=True)
-        _atomic_write_text(scorecard_path, json.dumps(scorecard, indent=2))
+        publish(snapshot.user_id, scorecard)
         return scorecard
 
     X = [
@@ -189,9 +156,7 @@ def _train_for_snapshot(snapshot: RealUserSnapshot) -> dict[str, Any]:
             "rows": [],
             "trained_at": datetime.now().isoformat(),
         }
-        if model_path.exists():
-            model_path.unlink(missing_ok=True)
-        _atomic_write_text(scorecard_path, json.dumps(scorecard, indent=2))
+        publish(snapshot.user_id, scorecard)
         return scorecard
 
     verification_rows: list[dict[str, Any]] = []
@@ -274,7 +239,6 @@ def _train_for_snapshot(snapshot: RealUserSnapshot) -> dict[str, Any]:
     # Fit final production model on 100% of real tagged data
     final_model = _make_pipeline()
     final_model.fit(X, y)
-    _atomic_dump_joblib(final_model, model_path)
 
     scorecard = {
         "status": "trained",
@@ -289,10 +253,10 @@ def _train_for_snapshot(snapshot: RealUserSnapshot) -> dict[str, Any]:
         "rows": verification_rows,
         "trained_at": datetime.now().isoformat(),
     }
-    _atomic_write_text(scorecard_path, json.dumps(scorecard, indent=2))
+    publish(snapshot.user_id, scorecard, final_model)
     return scorecard
 
 
 if __name__ == "__main__":
     result = train_and_verify()
-    print(json.dumps(result, indent=2))
+    print("Training status:", result["status"])

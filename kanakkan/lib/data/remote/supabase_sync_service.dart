@@ -180,8 +180,34 @@ class SupabaseSyncService {
     }
 
     final userId = user.id;
-    final bundle = await dao.getUnsyncedBundle();
+    // Merge before collecting pending writes. A database trigger guards the
+    // remaining race between this read and the server's row lock.
+    var pulled = await _pull(client, userId);
+    var bundle = await dao.getUnsyncedBundle();
+    if (currentUser?.id != userId) {
+      throw StateError('Session changed during sync.');
+    }
+    try {
+      await _push(client, userId, bundle);
+    } on PostgrestException catch (error) {
+      if (error.code != 'K0001' || currentUser?.id != userId) rethrow;
+      pulled += await _pull(client, userId);
+      bundle = await dao.getUnsyncedBundle();
+      await _push(client, userId, bundle);
+    }
+    if (currentUser?.id != userId) {
+      throw StateError('Session changed during sync.');
+    }
+    await dao.markBundleSynced(bundle);
+    await _syncUsageAndHealth(client, userId);
+    return SyncResult(pushedCount: bundle.totalCount, pulledCount: pulled);
+  }
 
+  Future<void> _push(
+    SupabaseClient client,
+    String userId,
+    UnsyncedBundle bundle,
+  ) async {
     if (bundle.userSettings != null &&
         bundle.userSettings!.onboardingCompleted) {
       final s = bundle.userSettings!;
@@ -320,8 +346,23 @@ class SupabaseSyncService {
           },
       ]);
     }
+  }
 
-    await dao.markBundleSynced(bundle);
+  Future<int> _pull(SupabaseClient client, String userId) async {
+    Future<List<Map<String, dynamic>>> rows(String table) async {
+      final result = <Map<String, dynamic>>[];
+      String? cursor;
+      while (true) {
+        var query = client.from(table).select().eq('user_id', userId);
+        if (cursor != null) query = query.gt('id', cursor);
+        final page = await query.order('id').limit(500);
+        if (page.isEmpty) break;
+        result.addAll(page);
+        cursor = page.last['id'] as String;
+        if (page.length < 500) break;
+      }
+      return result;
+    }
 
     // Pull remote state for this user (last-write-wins merge)
     final remoteSettingsRow = await client
@@ -329,22 +370,18 @@ class SupabaseSyncService {
         .select()
         .eq('user_id', userId)
         .maybeSingle();
-    final remoteAccRows =
-        await client.from('accounts').select().eq('user_id', userId);
-    final remoteCycleRows =
-        await client.from('salary_cycles').select().eq('user_id', userId);
-    final remoteRuleRows =
-        await client.from('payee_rules').select().eq('user_id', userId);
-    final remoteTxnRows =
-        await client.from('transactions').select().eq('user_id', userId);
-    final remoteBillRows =
-        await client.from('recurring_bills').select().eq('user_id', userId);
-    final remoteLoanRows =
-        await client.from('friend_loans').select().eq('user_id', userId);
-    final remoteCatRows =
-        await client.from('categories').select().eq('user_id', userId);
+    final remoteAccRows = await rows('accounts');
+    final remoteCycleRows = await rows('salary_cycles');
+    final remoteRuleRows = await rows('payee_rules');
+    final remoteTxnRows = await rows('transactions');
+    final remoteBillRows = await rows('recurring_bills');
+    final remoteLoanRows = await rows('friend_loans');
+    final remoteCatRows = await rows('categories');
 
-    final pulled = await dao.mergeRemoteData(
+    if (currentUser?.id != userId) {
+      throw StateError('Session changed during sync.');
+    }
+    return dao.mergeRemoteData(
       remoteUserSetting: remoteSettingsRow == null
           ? null
           : UserSettingsCompanion(
@@ -371,7 +408,9 @@ class SupabaseSyncService {
             balancePaise: Value((m['balance_paise'] as num).toInt()),
             isCash: Value(m['is_cash'] as bool),
             isActive: Value(m['is_active'] as bool),
-            updatedAt: Value(DateTime.parse(m['updated_at'] as String).toLocal()),
+            updatedAt: Value(
+              DateTime.parse(m['updated_at'] as String).toLocal(),
+            ),
             isSynced: const Value(true),
             isDeleted: Value(m['is_deleted'] as bool),
           ),
@@ -382,11 +421,16 @@ class SupabaseSyncService {
             id: Value(m['id'] as String),
             salaryAmountPaise: Value((m['salary_amount_paise'] as num).toInt()),
             savingsGoalPaise: Value((m['savings_goal_paise'] as num).toInt()),
-            startDate: Value(DateTime.parse(m['start_date'] as String).toLocal()),
-            expectedEndDate:
-                Value(DateTime.parse(m['expected_end_date'] as String).toLocal()),
+            startDate: Value(
+              DateTime.parse(m['start_date'] as String).toLocal(),
+            ),
+            expectedEndDate: Value(
+              DateTime.parse(m['expected_end_date'] as String).toLocal(),
+            ),
             isActive: Value(m['is_active'] as bool),
-            updatedAt: Value(DateTime.parse(m['updated_at'] as String).toLocal()),
+            updatedAt: Value(
+              DateTime.parse(m['updated_at'] as String).toLocal(),
+            ),
             isSynced: const Value(true),
             isDeleted: Value(m['is_deleted'] as bool),
           ),
@@ -399,7 +443,9 @@ class SupabaseSyncService {
             displayName: Value(m['display_name'] as String),
             categoryId: Value(m['category_id'] as String?),
             bucket: Value(m['bucket'] as String),
-            updatedAt: Value(DateTime.parse(m['updated_at'] as String).toLocal()),
+            updatedAt: Value(
+              DateTime.parse(m['updated_at'] as String).toLocal(),
+            ),
             isSynced: const Value(true),
             isDeleted: Value(m['is_deleted'] as bool),
           ),
@@ -418,8 +464,12 @@ class SupabaseSyncService {
             source: Value(m['source'] as String),
             note: Value(m['note'] as String?),
             upiVpa: Value(m['upi_vpa'] as String?),
-            timestamp: Value(DateTime.parse(m['timestamp'] as String).toLocal()),
-            updatedAt: Value(DateTime.parse(m['updated_at'] as String).toLocal()),
+            timestamp: Value(
+              DateTime.parse(m['timestamp'] as String).toLocal(),
+            ),
+            updatedAt: Value(
+              DateTime.parse(m['updated_at'] as String).toLocal(),
+            ),
             isSynced: const Value(true),
             isDeleted: Value(m['is_deleted'] as bool),
           ),
@@ -429,13 +479,17 @@ class SupabaseSyncService {
           RecurringBillsCompanion(
             id: Value(m['id'] as String),
             title: Value(m['title'] as String),
-            expectedAmountPaise:
-                Value((m['expected_amount_paise'] as num).toInt()),
+            expectedAmountPaise: Value(
+              (m['expected_amount_paise'] as num).toInt(),
+            ),
             cadence: Value(m['cadence'] as String),
-            nextDueDate:
-                Value(DateTime.parse(m['next_due_date'] as String).toLocal()),
+            nextDueDate: Value(
+              DateTime.parse(m['next_due_date'] as String).toLocal(),
+            ),
             isConfirmed: Value(m['is_confirmed'] as bool),
-            updatedAt: Value(DateTime.parse(m['updated_at'] as String).toLocal()),
+            updatedAt: Value(
+              DateTime.parse(m['updated_at'] as String).toLocal(),
+            ),
             isSynced: const Value(true),
             isDeleted: Value(m['is_deleted'] as bool),
           ),
@@ -450,15 +504,17 @@ class SupabaseSyncService {
             accountId: Value(m['account_id'] as String?),
             note: Value(m['note'] as String?),
             isSettled: Value(m['is_settled'] as bool),
-            createdAt:
-                Value(DateTime.parse(m['created_at'] as String).toLocal()),
+            createdAt: Value(
+              DateTime.parse(m['created_at'] as String).toLocal(),
+            ),
             settledAt: Value(
               m['settled_at'] != null
                   ? DateTime.parse(m['settled_at'] as String).toLocal()
                   : null,
             ),
-            updatedAt:
-                Value(DateTime.parse(m['updated_at'] as String).toLocal()),
+            updatedAt: Value(
+              DateTime.parse(m['updated_at'] as String).toLocal(),
+            ),
             isSynced: const Value(true),
             isDeleted: Value(m['is_deleted'] as bool),
           ),
@@ -471,17 +527,14 @@ class SupabaseSyncService {
             bucket: Value(m['bucket'] as String),
             iconName: Value(m['icon_name'] as String? ?? 'category'),
             isSystem: Value(m['is_system'] as bool? ?? false),
-            updatedAt:
-                Value(DateTime.parse(m['updated_at'] as String).toLocal()),
+            updatedAt: Value(
+              DateTime.parse(m['updated_at'] as String).toLocal(),
+            ),
             isSynced: const Value(true),
             isDeleted: Value(m['is_deleted'] as bool),
           ),
       ],
     );
-
-    await _syncUsageAndHealth(client, userId);
-
-    return SyncResult(pushedCount: bundle.totalCount, pulledCount: pulled);
   }
 
   Future<void> _syncUsageAndHealth(
