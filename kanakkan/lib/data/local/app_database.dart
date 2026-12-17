@@ -51,6 +51,12 @@ class AppDatabase extends _$AppDatabase {
     },
     beforeOpen: (details) async {
       await customStatement('PRAGMA foreign_keys = ON');
+      await customStatement('''
+        CREATE TABLE IF NOT EXISTS ledger_pull_cursor (
+          scope TEXT PRIMARY KEY,
+          rev INTEGER NOT NULL
+        )
+      ''');
     },
   );
 

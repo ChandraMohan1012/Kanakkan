@@ -289,14 +289,14 @@ class LedgerDao {
   Future<void> moveOwnMoney(String from, String to, int amount) async {
     if (from == to || amount <= 0) throw ArgumentError('Invalid transfer');
     await db.transaction(() async {
-      final rows = await (db.select(db.accounts)
-            ..where(
-              (a) =>
-                  a.id.isIn([from, to]) &
-                  a.isActive.equals(true) &
-                  a.isDeleted.equals(false),
-            ))
-          .get();
+      final rows =
+          await (db.select(db.accounts)..where(
+                (a) =>
+                    a.id.isIn([from, to]) &
+                    a.isActive.equals(true) &
+                    a.isDeleted.equals(false),
+              ))
+              .get();
       if (rows.length != 2) throw StateError('Account unavailable');
       final link = 'own-transfer:${_uuid.v4()}';
       final at = DateTime.now();
@@ -316,14 +316,14 @@ class LedgerDao {
   Future<void> undoOwnMove(String link) async {
     if (!link.startsWith('own-transfer:')) throw ArgumentError('Invalid link');
     await db.transaction(() async {
-      final rows = await (db.select(db.transactions)
-            ..where(
-              (t) =>
-                  t.note.equals(link) &
-                  t.payee.equals('Own transfer') &
-                  t.isDeleted.equals(false),
-            ))
-          .get();
+      final rows =
+          await (db.select(db.transactions)..where(
+                (t) =>
+                    t.note.equals(link) &
+                    t.payee.equals('Own transfer') &
+                    t.isDeleted.equals(false),
+              ))
+              .get();
       if (rows.isEmpty) return;
       if (rows.length != 2 ||
           rows.first.accountId == rows.last.accountId ||
@@ -562,6 +562,7 @@ class LedgerDao {
   /// signing in on the same device starts clean without mixing data.
   Future<void> clearLocalUserData() async {
     await db.transaction(() async {
+      await db.customStatement('DELETE FROM ledger_pull_cursor');
       await db.delete(db.transactions).go();
       await db.delete(db.friendLoans).go();
       await db.delete(db.recurringBills).go();
@@ -999,7 +1000,9 @@ class LedgerDao {
     required DateTime timestamp,
     required String payee,
   }) async {
-    await db.into(db.unreadableSms).insert(
+    await db
+        .into(db.unreadableSms)
+        .insert(
           UnreadableSmsCompanion.insert(
             id: 'review-$hash',
             sender: 'REVIEW-$source',
@@ -1032,14 +1035,14 @@ class LedgerDao {
         if (amountPaise <= 0 || !{'credit', 'debit'}.contains(type)) {
           throw ArgumentError('Invalid reviewed payment');
         }
-        final account = await (db.select(db.accounts)
-              ..where(
-                (a) =>
-                    a.id.equals(accountId) &
-                    a.isDeleted.equals(false) &
-                    a.isActive.equals(true),
-              ))
-            .getSingleOrNull();
+        final account =
+            await (db.select(db.accounts)..where(
+                  (a) =>
+                      a.id.equals(accountId) &
+                      a.isDeleted.equals(false) &
+                      a.isActive.equals(true),
+                ))
+                .getSingleOrNull();
         if (account == null) throw StateError('Select an active account');
         await addTransaction(
           accountId: accountId,
@@ -1758,6 +1761,15 @@ class LedgerDao {
         final existing = await (db.select(
           db.transactions,
         )..where((t) => t.id.equals(txn.id.value))).getSingleOrNull();
+        if (existing != null &&
+            !existing.isSynced &&
+            !txn.updatedAt.value.isBefore(existing.updatedAt) &&
+            existing.copyWithCompanion(txn).copyWith(isSynced: false) !=
+                existing) {
+          throw StateError(
+            'Conflicting local and remote transaction. Review both.',
+          );
+        }
         if (existing == null ||
             (txn.updatedAt.value.isAfter(existing.updatedAt) ||
                 (existing.isSynced &&

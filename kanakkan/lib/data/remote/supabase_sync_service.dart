@@ -10,13 +10,11 @@ class SyncResult {
   final int pushedCount;
   final int pulledCount;
 
-  const SyncResult({
-    required this.pushedCount,
-    required this.pulledCount,
-  });
+  const SyncResult({required this.pushedCount, required this.pulledCount});
 }
 
 class SupabaseSyncService {
+  static const _useDelta = bool.fromEnvironment('KANAKKAN_DELTA');
   static const String supabaseUrl = String.fromEnvironment(
     'SUPABASE_URL',
     defaultValue: 'https://zbrzdthuuxjvwkrhobvw.supabase.co',
@@ -30,14 +28,12 @@ class SupabaseSyncService {
   final bool isConfigured;
   Future<SyncResult>? _inFlightSync;
 
-  SupabaseSyncService({
-    required this.dao,
-    bool? isConfiguredOverride,
-  }) : isConfigured = isConfiguredOverride ??
-            (supabaseUrl.isNotEmpty && supabaseAnonKey.isNotEmpty);
+  SupabaseSyncService({required this.dao, bool? isConfiguredOverride})
+    : isConfigured =
+          isConfiguredOverride ??
+          (supabaseUrl.isNotEmpty && supabaseAnonKey.isNotEmpty);
 
-  SupabaseClient? get _client =>
-      isConfigured ? Supabase.instance.client : null;
+  SupabaseClient? get _client => isConfigured ? Supabase.instance.client : null;
 
   User? get currentUser => _client?.auth.currentUser;
 
@@ -51,10 +47,7 @@ class SupabaseSyncService {
     }
   }
 
-  Future<void> signIn({
-    required String email,
-    required String password,
-  }) async {
+  Future<void> signIn({required String email, required String password}) async {
     final client = _client;
     if (client == null) {
       throw StateError('Supabase is not configured.');
@@ -65,10 +58,7 @@ class SupabaseSyncService {
     );
   }
 
-  Future<void> signUp({
-    required String email,
-    required String password,
-  }) async {
+  Future<void> signUp({required String email, required String password}) async {
     final client = _client;
     if (client == null) {
       throw StateError('Supabase is not configured.');
@@ -108,10 +98,7 @@ class SupabaseSyncService {
     return msg;
   }
 
-  Future<void> signOut({
-    bool clearLocalData = true,
-    bool force = false,
-  }) async {
+  Future<void> signOut({bool clearLocalData = true, bool force = false}) async {
     if (clearLocalData && !force) {
       final unsynced = await dao.getUnsyncedBundle();
       if (unsynced.totalCount > 0) {
@@ -191,7 +178,7 @@ class SupabaseSyncService {
       await _push(client, userId, bundle);
     } on PostgrestException catch (error) {
       if (error.code != 'K0001' || currentUser?.id != userId) rethrow;
-      pulled += await _pull(client, userId);
+      pulled += await _pull(client, userId, full: true);
       bundle = await dao.getUnsyncedBundle();
       await _push(client, userId, bundle);
     }
@@ -348,18 +335,48 @@ class SupabaseSyncService {
     }
   }
 
-  Future<int> _pull(SupabaseClient client, String userId) async {
+  Future<int> _pull(
+    SupabaseClient client,
+    String userId, {
+    bool full = false,
+  }) async {
+    final scope = '$supabaseUrl|$userId|v1';
+    final local = await dao.db
+        .customSelect(
+          'SELECT rev FROM ledger_pull_cursor WHERE scope = ?',
+          variables: [Variable.withString(scope)],
+        )
+        .getSingleOrNull();
+    final prior = local?.read<int>('rev');
+    int? upper;
+    if (_useDelta) {
+      final clock = await client
+          .from('ledger_sync_clock')
+          .select('rev')
+          .eq('user_id', userId)
+          .maybeSingle();
+      upper = (clock?['rev'] as num?)?.toInt() ?? 0;
+      if (prior != null && upper < prior) {
+        throw StateError('Server revision moved backwards. Review restore.');
+      }
+    }
+    final lower = full || !_useDelta ? null : prior;
+    final high = upper;
+
     Future<List<Map<String, dynamic>>> rows(String table) async {
       final result = <Map<String, dynamic>>[];
+      if (lower != null && high == lower) return result;
       String? cursor;
       while (true) {
+        if (currentUser?.id != userId) throw StateError('Session changed');
         var query = client.from(table).select().eq('user_id', userId);
+        if (lower != null) query = query.gt('sync_rev', lower);
+        if (high != null) query = query.lte('sync_rev', high);
         if (cursor != null) query = query.gt('id', cursor);
         final page = await query.order('id').limit(500);
         if (page.isEmpty) break;
         result.addAll(page);
         cursor = page.last['id'] as String;
-        if (page.length < 500) break;
       }
       return result;
     }
@@ -381,166 +398,184 @@ class SupabaseSyncService {
     if (currentUser?.id != userId) {
       throw StateError('Session changed during sync.');
     }
-    return dao.mergeRemoteData(
-      remoteUserSetting: remoteSettingsRow == null
-          ? null
-          : UserSettingsCompanion(
-              id: const Value('default'),
-              userName: Value(remoteSettingsRow['user_name'] as String? ?? ''),
-              onboardingCompleted: Value(
-                remoteSettingsRow['onboarding_completed'] as bool? ?? false,
+    return dao.db.transaction(() async {
+      if (currentUser?.id != userId) throw StateError('Session changed');
+      final applied = await dao.mergeRemoteData(
+        remoteUserSetting: remoteSettingsRow == null
+            ? null
+            : UserSettingsCompanion(
+                id: const Value('default'),
+                userName: Value(
+                  remoteSettingsRow['user_name'] as String? ?? '',
+                ),
+                onboardingCompleted: Value(
+                  remoteSettingsRow['onboarding_completed'] as bool? ?? false,
+                ),
+                defaultUpiAccountId: Value(
+                  remoteSettingsRow['default_upi_account_id'] as String?,
+                ),
+                updatedAt: Value(
+                  DateTime.parse(remoteSettingsRow['updated_at'] as String)
+                      .toLocal(),
+                ),
+                isSynced: const Value(true),
               ),
-              defaultUpiAccountId: Value(
-                remoteSettingsRow['default_upi_account_id'] as String?,
-              ),
+        remoteAccounts: [
+          for (final m in remoteAccRows)
+            AccountsCompanion(
+              id: Value(m['id'] as String),
+              name: Value(m['name'] as String),
+              last4: Value(m['last4'] as String?),
+              balancePaise: Value((m['balance_paise'] as num).toInt()),
+              isCash: Value(m['is_cash'] as bool),
+              isActive: Value(m['is_active'] as bool),
               updatedAt: Value(
-                DateTime.parse(remoteSettingsRow['updated_at'] as String)
-                    .toLocal(),
+                DateTime.parse(m['updated_at'] as String).toLocal(),
               ),
               isSynced: const Value(true),
+              isDeleted: Value(m['is_deleted'] as bool),
             ),
-      remoteAccounts: [
-        for (final m in remoteAccRows)
-          AccountsCompanion(
-            id: Value(m['id'] as String),
-            name: Value(m['name'] as String),
-            last4: Value(m['last4'] as String?),
-            balancePaise: Value((m['balance_paise'] as num).toInt()),
-            isCash: Value(m['is_cash'] as bool),
-            isActive: Value(m['is_active'] as bool),
-            updatedAt: Value(
-              DateTime.parse(m['updated_at'] as String).toLocal(),
+        ],
+        remoteCycles: [
+          for (final m in remoteCycleRows)
+            SalaryCyclesCompanion(
+              id: Value(m['id'] as String),
+              salaryAmountPaise: Value(
+                (m['salary_amount_paise'] as num).toInt(),
+              ),
+              savingsGoalPaise: Value((m['savings_goal_paise'] as num).toInt()),
+              startDate: Value(
+                DateTime.parse(m['start_date'] as String).toLocal(),
+              ),
+              expectedEndDate: Value(
+                DateTime.parse(m['expected_end_date'] as String).toLocal(),
+              ),
+              isActive: Value(m['is_active'] as bool),
+              updatedAt: Value(
+                DateTime.parse(m['updated_at'] as String).toLocal(),
+              ),
+              isSynced: const Value(true),
+              isDeleted: Value(m['is_deleted'] as bool),
             ),
-            isSynced: const Value(true),
-            isDeleted: Value(m['is_deleted'] as bool),
-          ),
-      ],
-      remoteCycles: [
-        for (final m in remoteCycleRows)
-          SalaryCyclesCompanion(
-            id: Value(m['id'] as String),
-            salaryAmountPaise: Value((m['salary_amount_paise'] as num).toInt()),
-            savingsGoalPaise: Value((m['savings_goal_paise'] as num).toInt()),
-            startDate: Value(
-              DateTime.parse(m['start_date'] as String).toLocal(),
+        ],
+        remoteRules: [
+          for (final m in remoteRuleRows)
+            PayeeRulesCompanion(
+              id: Value(m['id'] as String),
+              payeePattern: Value(m['payee_pattern'] as String),
+              displayName: Value(m['display_name'] as String),
+              categoryId: Value(m['category_id'] as String?),
+              bucket: Value(m['bucket'] as String),
+              updatedAt: Value(
+                DateTime.parse(m['updated_at'] as String).toLocal(),
+              ),
+              isSynced: const Value(true),
+              isDeleted: Value(m['is_deleted'] as bool),
             ),
-            expectedEndDate: Value(
-              DateTime.parse(m['expected_end_date'] as String).toLocal(),
+        ],
+        remoteTxns: [
+          for (final m in remoteTxnRows)
+            TransactionsCompanion(
+              id: Value(m['id'] as String),
+              accountId: Value(m['account_id'] as String),
+              cycleId: Value(m['cycle_id'] as String?),
+              type: Value(m['type'] as String),
+              amountPaise: Value((m['amount_paise'] as num).toInt()),
+              payee: Value(m['payee'] as String),
+              categoryId: Value(m['category_id'] as String?),
+              bucket: Value(m['bucket'] as String?),
+              source: Value(m['source'] as String),
+              note: Value(m['note'] as String?),
+              upiVpa: Value(m['upi_vpa'] as String?),
+              timestamp: Value(
+                DateTime.parse(m['timestamp'] as String).toLocal(),
+              ),
+              updatedAt: Value(
+                DateTime.parse(m['updated_at'] as String).toLocal(),
+              ),
+              isSynced: const Value(true),
+              isDeleted: Value(m['is_deleted'] as bool),
             ),
-            isActive: Value(m['is_active'] as bool),
-            updatedAt: Value(
-              DateTime.parse(m['updated_at'] as String).toLocal(),
+        ],
+        remoteBills: [
+          for (final m in remoteBillRows)
+            RecurringBillsCompanion(
+              id: Value(m['id'] as String),
+              title: Value(m['title'] as String),
+              expectedAmountPaise: Value(
+                (m['expected_amount_paise'] as num).toInt(),
+              ),
+              cadence: Value(m['cadence'] as String),
+              nextDueDate: Value(
+                DateTime.parse(m['next_due_date'] as String).toLocal(),
+              ),
+              isConfirmed: Value(m['is_confirmed'] as bool),
+              updatedAt: Value(
+                DateTime.parse(m['updated_at'] as String).toLocal(),
+              ),
+              isSynced: const Value(true),
+              isDeleted: Value(m['is_deleted'] as bool),
             ),
-            isSynced: const Value(true),
-            isDeleted: Value(m['is_deleted'] as bool),
-          ),
-      ],
-      remoteRules: [
-        for (final m in remoteRuleRows)
-          PayeeRulesCompanion(
-            id: Value(m['id'] as String),
-            payeePattern: Value(m['payee_pattern'] as String),
-            displayName: Value(m['display_name'] as String),
-            categoryId: Value(m['category_id'] as String?),
-            bucket: Value(m['bucket'] as String),
-            updatedAt: Value(
-              DateTime.parse(m['updated_at'] as String).toLocal(),
+        ],
+        remoteFriendLoans: [
+          for (final m in remoteLoanRows)
+            FriendLoansCompanion(
+              id: Value(m['id'] as String),
+              personName: Value(m['person_name'] as String),
+              direction: Value(m['direction'] as String),
+              amountPaise: Value((m['amount_paise'] as num).toInt()),
+              accountId: Value(m['account_id'] as String?),
+              note: Value(m['note'] as String?),
+              isSettled: Value(m['is_settled'] as bool),
+              createdAt: Value(
+                DateTime.parse(m['created_at'] as String).toLocal(),
+              ),
+              settledAt: Value(
+                m['settled_at'] != null
+                    ? DateTime.parse(m['settled_at'] as String).toLocal()
+                    : null,
+              ),
+              updatedAt: Value(
+                DateTime.parse(m['updated_at'] as String).toLocal(),
+              ),
+              isSynced: const Value(true),
+              isDeleted: Value(m['is_deleted'] as bool),
             ),
-            isSynced: const Value(true),
-            isDeleted: Value(m['is_deleted'] as bool),
-          ),
-      ],
-      remoteTxns: [
-        for (final m in remoteTxnRows)
-          TransactionsCompanion(
-            id: Value(m['id'] as String),
-            accountId: Value(m['account_id'] as String),
-            cycleId: Value(m['cycle_id'] as String?),
-            type: Value(m['type'] as String),
-            amountPaise: Value((m['amount_paise'] as num).toInt()),
-            payee: Value(m['payee'] as String),
-            categoryId: Value(m['category_id'] as String?),
-            bucket: Value(m['bucket'] as String?),
-            source: Value(m['source'] as String),
-            note: Value(m['note'] as String?),
-            upiVpa: Value(m['upi_vpa'] as String?),
-            timestamp: Value(
-              DateTime.parse(m['timestamp'] as String).toLocal(),
+        ],
+        remoteCategories: [
+          for (final m in remoteCatRows)
+            CategoriesCompanion(
+              id: Value(m['id'] as String),
+              name: Value(m['name'] as String),
+              bucket: Value(m['bucket'] as String),
+              iconName: Value(m['icon_name'] as String? ?? 'category'),
+              isSystem: Value(m['is_system'] as bool? ?? false),
+              updatedAt: Value(
+                DateTime.parse(m['updated_at'] as String).toLocal(),
+              ),
+              isSynced: const Value(true),
+              isDeleted: Value(m['is_deleted'] as bool),
             ),
-            updatedAt: Value(
-              DateTime.parse(m['updated_at'] as String).toLocal(),
-            ),
-            isSynced: const Value(true),
-            isDeleted: Value(m['is_deleted'] as bool),
-          ),
-      ],
-      remoteBills: [
-        for (final m in remoteBillRows)
-          RecurringBillsCompanion(
-            id: Value(m['id'] as String),
-            title: Value(m['title'] as String),
-            expectedAmountPaise: Value(
-              (m['expected_amount_paise'] as num).toInt(),
-            ),
-            cadence: Value(m['cadence'] as String),
-            nextDueDate: Value(
-              DateTime.parse(m['next_due_date'] as String).toLocal(),
-            ),
-            isConfirmed: Value(m['is_confirmed'] as bool),
-            updatedAt: Value(
-              DateTime.parse(m['updated_at'] as String).toLocal(),
-            ),
-            isSynced: const Value(true),
-            isDeleted: Value(m['is_deleted'] as bool),
-          ),
-      ],
-      remoteFriendLoans: [
-        for (final m in remoteLoanRows)
-          FriendLoansCompanion(
-            id: Value(m['id'] as String),
-            personName: Value(m['person_name'] as String),
-            direction: Value(m['direction'] as String),
-            amountPaise: Value((m['amount_paise'] as num).toInt()),
-            accountId: Value(m['account_id'] as String?),
-            note: Value(m['note'] as String?),
-            isSettled: Value(m['is_settled'] as bool),
-            createdAt: Value(
-              DateTime.parse(m['created_at'] as String).toLocal(),
-            ),
-            settledAt: Value(
-              m['settled_at'] != null
-                  ? DateTime.parse(m['settled_at'] as String).toLocal()
-                  : null,
-            ),
-            updatedAt: Value(
-              DateTime.parse(m['updated_at'] as String).toLocal(),
-            ),
-            isSynced: const Value(true),
-            isDeleted: Value(m['is_deleted'] as bool),
-          ),
-      ],
-      remoteCategories: [
-        for (final m in remoteCatRows)
-          CategoriesCompanion(
-            id: Value(m['id'] as String),
-            name: Value(m['name'] as String),
-            bucket: Value(m['bucket'] as String),
-            iconName: Value(m['icon_name'] as String? ?? 'category'),
-            isSystem: Value(m['is_system'] as bool? ?? false),
-            updatedAt: Value(
-              DateTime.parse(m['updated_at'] as String).toLocal(),
-            ),
-            isSynced: const Value(true),
-            isDeleted: Value(m['is_deleted'] as bool),
-          ),
-      ],
-    );
+        ],
+      );
+      if (currentUser?.id != userId) throw StateError('Session changed');
+      if (high != null) {
+        await dao.db.customStatement(
+          'INSERT INTO ledger_pull_cursor(scope, rev) VALUES (?, ?) '
+          'ON CONFLICT(scope) DO UPDATE SET rev = excluded.rev',
+          [scope, high],
+        );
+      } else {
+        await dao.db.customStatement(
+          'DELETE FROM ledger_pull_cursor WHERE scope = ?',
+          [scope],
+        );
+      }
+      return applied;
+    });
   }
 
-  Future<void> _syncUsageAndHealth(
-    SupabaseClient client,
-    String userId,
-  ) async {
+  Future<void> _syncUsageAndHealth(SupabaseClient client, String userId) async {
     final nowUtc = DateTime.now().toUtc().toIso8601String();
     final pendingUsage = await FeatureUsageTracker.instance.drainPendingAsync();
 
@@ -567,8 +602,8 @@ class SupabaseSyncService {
               'feature_name': u.featureName,
               'tap_count':
                   (existingCounts['${userId}_${u.localDate}_${u.featureName}'] ??
-                          0) +
-                      u.delta,
+                      0) +
+                  u.delta,
               'updated_at': nowUtc,
             },
         ]);
@@ -605,8 +640,9 @@ class SupabaseSyncService {
         'last_synced_at': nowUtc,
         'sms_permission_granted': nativeHealth.smsGranted,
         'notif_listener_enabled': nativeHealth.notifEnabled,
-        'last_listener_bound_at':
-            nativeHealth.lastListenerBoundAt?.toUtc().toIso8601String(),
+        'last_listener_bound_at': nativeHealth.lastListenerBoundAt
+            ?.toUtc()
+            .toIso8601String(),
         'last_sms_parsed_at': lastSmsAt?.toUtc().toIso8601String(),
         'last_upi_parsed_at': lastUpiAt?.toUtc().toIso8601String(),
         'parsed_count': parsedAutoCount,
