@@ -50,8 +50,11 @@ class _DeviceLockState extends State<DeviceLock> with WidgetsBindingObserver {
                 biometricOnly: false,
               ));
       if (!mounted) return;
-      if (ok &&
-          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      final inForeground =
+          lifecycle == AppLifecycleState.resumed ||
+          lifecycle == AppLifecycleState.inactive;
+      if (ok && inForeground) {
         _started = true;
         _locked = false;
       } else {
