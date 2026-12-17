@@ -616,6 +616,37 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     .dup-name { font-size: 13.5px; font-weight: 600; color: var(--ink); }
     .dup-time { font-size: 12px; color: var(--muted); margin-top: 2px; }
     .dup-amt { font-size: 14px; font-weight: 700; color: var(--ink); white-space: nowrap; }
+    .kpi-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 16px; }
+    .kpi-card {
+      background: var(--surface); border-radius: 18px; padding: 14px 16px;
+      box-shadow: 0 8px 24px rgba(15, 20, 19, 0.05);
+    }
+    .kpi-card .stat-val { font-size: 21px; font-weight: 800; font-family: 'Plus Jakarta Sans', sans-serif; margin-top: 5px; }
+    .mix-bar {
+      height: 10px; border-radius: 9999px; background: #E2E8F0;
+      overflow: hidden; display: flex; margin: 10px 0 8px;
+    }
+    .mix-seg { height: 100%; transition: width .35s ease; }
+    .txn-row {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      padding: 10px 2px; border-bottom: 1px solid #EEF2F6;
+    }
+    .txn-row:last-child { border-bottom: none; }
+    .tag-pill {
+      display: inline-block; padding: 2px 8px; border-radius: 9999px;
+      font-size: 10.5px; font-weight: 700; margin-right: 6px;
+    }
+    .tag-need { background: #DBEAFE; color: #1D4ED8; }
+    .tag-want { background: #FEF3C7; color: #B45309; }
+    .tag-saving { background: #CCFBF1; color: #0F766E; }
+    .tag-credit { background: #DCFCE7; color: #15803D; }
+    .tag-other { background: #E2E8F0; color: #475569; }
+    .alert-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 6px 12px; border-radius: 9999px; font-size: 12px; font-weight: 700;
+      background: rgba(212, 155, 53, 0.22); color: #FDE68A;
+      cursor: pointer; border: 1px solid rgba(212, 155, 53, 0.45);
+    }
     .card {
       background: var(--surface); border-radius: 20px; padding: 18px;
       box-shadow: 0 8px 24px rgba(15, 20, 19, 0.05);
@@ -656,7 +687,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       .nav-indicator { display: none; }
       .nav-btn { border-radius: 18px; padding: 8px 12px; height: auto; }
       .nav-btn.active { background: var(--canvas); }
-      .split, .stat-grid { grid-template-columns: 1fr; }
+      .split, .stat-grid, .kpi-strip { grid-template-columns: 1fr; }
       .login-card { flex-direction: column; }
       .login-left, .login-right { width: 100%; padding: 28px 24px; }
       .login-left { background: #F6F8F7; }
@@ -783,30 +814,47 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     </div>
 
     <div id="tab0">
+      <div class="kpi-strip">
+        <div class="kpi-card"><div class="stat-lbl">Total Balance</div><div id="homeTotalBal" class="stat-val">₹—</div></div>
+        <div class="kpi-card"><div class="stat-lbl">Tagged Spend</div><div id="homeSpendTotal" class="stat-val">₹—</div></div>
+        <div class="kpi-card"><div class="stat-lbl">Savings Goal</div><div id="homeGoal" class="stat-val">₹—</div></div>
+        <div class="kpi-card"><div class="stat-lbl">ML Accuracy</div><div id="homeMlAcc" class="stat-val">—</div></div>
+      </div>
+
       <div class="split">
         <div class="card">
+          <div style="padding-bottom:12px;border-bottom:1px solid #EEF2F6;margin-bottom:10px;">
+            <div class="row" style="justify-content:space-between;align-items:center;">
+              <h3>Spending Mix</h3>
+              <span id="homeMix" class="muted">Need: ₹0 • Want: ₹0 • Saving: ₹0</span>
+            </div>
+            <div class="mix-bar">
+              <div id="mixBarNeed" class="mix-seg" style="width:0%;background:#0F766E;"></div>
+              <div id="mixBarWant" class="mix-seg" style="width:0%;background:#D49B35;"></div>
+              <div id="mixBarSaving" class="mix-seg" style="width:0%;background:#5EEAD4;"></div>
+            </div>
+          </div>
+
           <div class="row" style="justify-content:space-between;align-items:center;">
             <h3>Recent Activity</h3>
             <span id="homeTxnMeta" class="muted">Latest synced transactions</span>
           </div>
-          <div id="homeRecentList" class="scroll-box" style="margin-top:10px;">
+          <div id="homeRecentList" class="scroll-box" style="max-height:270px;margin-top:6px;">
             <div class="muted">No transactions synced yet.</div>
           </div>
         </div>
 
         <div class="teal-card">
-          <div style="font-size:11px;text-transform:uppercase;letter-spacing:.7px;opacity:.8;">Balance &amp; Cycle Overview</div>
+          <div style="font-size:11px;text-transform:uppercase;letter-spacing:.7px;opacity:.8;">Account &amp; Alerts</div>
           <div class="kpi-grid">
-            <div class="kpi"><div class="kpi-lbl">Total Balance</div><div id="homeTotalBal" class="kpi-val">₹—</div></div>
-            <div class="kpi"><div class="kpi-lbl">Savings Goal</div><div id="homeGoal" class="kpi-val">₹—</div></div>
             <div class="kpi"><div class="kpi-lbl">Cash Wallet</div><div id="homeCash" class="kpi-val">₹—</div></div>
             <div class="kpi"><div class="kpi-lbl">Bank Accounts</div><div id="homeBank" class="kpi-val">₹—</div></div>
           </div>
           <div style="margin-top:16px;padding-top:14px;border-top:1px solid rgba(255,255,255,0.16);">
-            <div style="font-size:12px;opacity:.85;margin-bottom:8px;">Spending Mix (Tagged Debits)</div>
-            <div id="homeMix" style="font-size:13.5px;color:#CCFBF1;">Need: ₹0 • Want: ₹0 • Saving: ₹0</div>
+            <div style="font-size:12px;opacity:.85;margin-bottom:8px;">Data Health</div>
+            <button id="homeAlertPill" class="alert-pill" onclick="switchTab(3)">Checking cloud audit...</button>
           </div>
-          <div style="display:flex;gap:8px;margin-top:16px;">
+          <div style="display:flex;gap:8px;margin-top:18px;">
             <button style="flex:1;" onclick="switchTab(1)">Open ML Lab</button>
             <button class="ghost" style="flex:1;" onclick="switchTab(2)">Open CFO</button>
           </div>
@@ -995,6 +1043,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       return;
     }
     document.getElementById('kpiAcc').textContent = d.accuracy_pct + '%';
+    const homeAcc = document.getElementById('homeMlAcc');
+    if (homeAcc) homeAcc.textContent = d.accuracy_pct + '%';
     document.getElementById('kpiF1').textContent = d.macro_f1_pct != null ? d.macro_f1_pct + '%' : '—';
     document.getElementById('kpiTagged').textContent = String(d.tagged_debits_count);
     document.getElementById('kpiMiss').textContent = String(d.tested_count - d.matched_count);
@@ -1102,18 +1152,25 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     document.getElementById('homeCash').textContent = '₹' + (sn.cash_balance_inr ?? 0).toLocaleString('en-IN');
     document.getElementById('homeBank').textContent = '₹' + (sn.bank_balance_inr ?? 0).toLocaleString('en-IN');
     const mix = sn.bucket_totals_inr || {};
+    const needV = mix.need || 0, wantV = mix.want || 0, savV = mix.saving || 0;
+    document.getElementById('homeSpendTotal').textContent = '₹' + (needV + wantV).toLocaleString('en-IN');
     document.getElementById('homeMix').textContent =
-      `Need: ₹${(mix.need || 0).toLocaleString('en-IN')} • Want: ₹${(mix.want || 0).toLocaleString('en-IN')} • Saving: ₹${(mix.saving || 0).toLocaleString('en-IN')}`;
+      `Need: ₹${needV.toLocaleString('en-IN')} • Want: ₹${wantV.toLocaleString('en-IN')} • Saving: ₹${savV.toLocaleString('en-IN')}`;
+    const mixSum = needV + wantV + savV;
+    document.getElementById('mixBarNeed').style.width = mixSum > 0 ? (needV / mixSum * 100).toFixed(1) + '%' : '0%';
+    document.getElementById('mixBarWant').style.width = mixSum > 0 ? (wantV / mixSum * 100).toFixed(1) + '%' : '0%';
+    document.getElementById('mixBarSaving').style.width = mixSum > 0 ? (savV / mixSum * 100).toFixed(1) + '%' : '0%';
     document.getElementById('homeTxnMeta').textContent = `Showing latest ${(sn.recent_transactions || []).length} of ${sn.transactions_count}`;
     let html = '';
     for (const t of (sn.recent_transactions || [])) {
       const sign = t.type === 'credit' ? '+' : '−';
       const cls = t.type === 'credit' ? 'ok' : '';
-      const tag = t.bucket ? t.bucket.toUpperCase() : t.type.toUpperCase();
-      html += markup`<div class="dup-item">
+      const tag = (t.bucket || t.type).toLowerCase();
+      const tagCls = tag === 'need' ? 'tag-need' : (tag === 'want' ? 'tag-want' : (tag === 'saving' ? 'tag-saving' : (tag === 'credit' ? 'tag-credit' : 'tag-other')));
+      html += markup`<div class="txn-row">
         <div>
           <div class="dup-name">${t.payee}</div>
-          <div class="dup-time">${tag} • ${t.source} • ${fmtTs(t.timestamp)}</div>
+          <div class="dup-time"><span class="tag-pill ${tagCls}">${tag.toUpperCase()}</span>${t.source} • ${fmtTs(t.timestamp)}</div>
         </div>
         <div class="dup-amt ${cls}">${sign}₹${t.amount_inr.toLocaleString('en-IN')}</div>
       </div>`;
@@ -1228,6 +1285,12 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     document.getElementById('monUsage').innerHTML = uHtml;
 
     const au = d.audit;
+    const pill = document.getElementById('homeAlertPill');
+    if (pill) {
+      pill.textContent = au.possible_duplicates.length > 0
+        ? `${au.possible_duplicates.length} possible duplicates detected →`
+        : (au.untagged_debits > 0 ? `${au.untagged_debits} untagged debits →` : 'All accounts clean ✓');
+    }
     let aHtml = markup`<table><thead><tr><th>Account</th><th>Type</th><th>Cloud Balance</th></tr></thead><tbody>`;
     for (const a of au.accounts) {
       aHtml += markup`<tr><td>${a.name}</td><td>${a.is_cash ? 'Cash' : 'Bank'}</td><td><b>₹${a.balance_inr.toLocaleString('en-IN')}</b></td></tr>`;
