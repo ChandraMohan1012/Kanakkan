@@ -66,6 +66,11 @@ class CycleAnalytics {
     final today = _midnight(now);
     final cycleStart = _midnight(cycle.startDate);
     final cycleEnd = _midnight(cycle.expectedEndDate);
+    final cycleEndExclusive = DateTime(
+      cycleEnd.year,
+      cycleEnd.month,
+      cycleEnd.day + 1,
+    );
 
     int totalSpent = 0;
     int totalIncome = 0;
@@ -76,9 +81,10 @@ class CycleAnalytics {
 
     for (final txn in transactions) {
       if (txn.isDeleted || txn.bucket == 'friend') continue;
-      final inCycle = txn.cycleId == cycle.id ||
-          (!txn.timestamp.isBefore(cycleStart) &&
-              !txn.timestamp.isAfter(cycleEnd.add(const Duration(days: 1))));
+      final transactionDate = txn.timestamp.toLocal();
+      final inCycle =
+          !transactionDate.isBefore(cycleStart) &&
+          transactionDate.isBefore(cycleEndExclusive);
       if (!inCycle) continue;
 
       if (txn.type == 'debit') {
@@ -112,8 +118,10 @@ class CycleAnalytics {
     }
 
     // 'saving' bucket debits (e.g. SIP/RD) are allocated savings, not consumed spend.
-    final salaryRemaining = cycle.salaryAmountPaise - (totalSpent - savingsBucket);
-    final effectivePool = totalAvailableBalancePaise != null &&
+    final salaryRemaining =
+        cycle.salaryAmountPaise - (totalSpent - savingsBucket);
+    final effectivePool =
+        totalAvailableBalancePaise != null &&
             totalAvailableBalancePaise < salaryRemaining
         ? totalAvailableBalancePaise
         : salaryRemaining;
@@ -134,8 +142,9 @@ class CycleAnalytics {
 
     final spendableAfterGoalAndBills =
         effectivePool - upcomingBills - cycle.savingsGoalPaise;
-    final dailySafe =
-        spendableAfterGoalAndBills > 0 ? spendableAfterGoalAndBills ~/ daysLeft : 0;
+    final dailySafe = spendableAfterGoalAndBills > 0
+        ? spendableAfterGoalAndBills ~/ daysLeft
+        : 0;
 
     return CycleSummary(
       cycle: cycle,

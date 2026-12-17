@@ -3,8 +3,11 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/utils/currency_utils.dart';
+import '../../data/local/app_database.dart';
 import '../../data/remote/feature_usage_tracker.dart';
 import '../../providers/ledger_providers.dart';
+import '../../sms/sms_bridge_service.dart';
 import '../home/home_screen.dart';
 import '../regulars/regulars_screen.dart';
 import '../settings/settings_screen.dart';
@@ -30,6 +33,9 @@ class _AppShellState extends ConsumerState<AppShell>
     FeatureUsageTracker.instance.record('home');
     _initSmsBridge();
     _triggerAutoSync();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkQuickSpendLaunch();
+    });
   }
 
   @override
@@ -44,6 +50,7 @@ class _AppShellState extends ConsumerState<AppShell>
     if (state == AppLifecycleState.resumed) {
       _initSmsBridge();
       _triggerAutoSync();
+      _checkQuickSpendLaunch();
     } else if (state == AppLifecycleState.paused) {
       _triggerAutoSync();
     }
@@ -55,8 +62,7 @@ class _AppShellState extends ConsumerState<AppShell>
     bridge.startRealtimeListener();
     final granted = await bridge.checkPermissions();
     if (granted) {
-      final settings =
-          await ref.read(ledgerDaoProvider).watchSettings().first;
+      final settings = await ref.read(ledgerDaoProvider).watchSettings().first;
       await bridge.scanInbox(
         minTimestamp: settings?.trackingStartAt ?? DateTime.now(),
       );
@@ -73,11 +79,42 @@ class _AppShellState extends ConsumerState<AppShell>
     await ref.read(supabaseSyncProvider).tryBackgroundSync();
   }
 
+  Future<void> _checkQuickSpendLaunch() async {
+    if (!mounted) return;
+    final openQuick = await SmsBridgeService.consumeQuickSpendLaunch();
+    if (!openQuick || !mounted) return;
+    FeatureUsageTracker.instance.record('widget_quick_spend');
+    await AddTransactionSheet.show(context);
+  }
+
+  void _syncHomeWidget(List<Account> accounts) {
+    int totalPaise = 0;
+    int cashPaise = 0;
+    int bankPaise = 0;
+    for (final a in accounts) {
+      totalPaise += a.balancePaise;
+      if (a.isCash) {
+        cashPaise += a.balancePaise;
+      } else {
+        bankPaise += a.balancePaise;
+      }
+    }
+    SmsBridgeService.updateHomeWidget(
+      totalText: CurrencyUtils.formatPaise(totalPaise, showDecimals: true),
+      cashText: CurrencyUtils.formatPaise(cashPaise, showDecimals: true),
+      bankText: CurrencyUtils.formatPaise(bankPaise, showDecimals: true),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     // Auto-sync whenever local profile, accounts, cycles, transactions, rules, or bills change
     ref.listen(userSettingsProvider, (_, _) => _scheduleDebouncedSync());
-    ref.listen(accountsProvider, (_, _) => _scheduleDebouncedSync());
+    ref.listen(accountsProvider, (_, next) {
+      final list = next.asData?.value;
+      if (list != null) _syncHomeWidget(list);
+      _scheduleDebouncedSync();
+    });
     ref.listen(activeCycleProvider, (_, _) => _scheduleDebouncedSync());
     ref.listen(allTransactionsProvider, (_, _) => _scheduleDebouncedSync());
     ref.listen(payeeRulesProvider, (_, _) => _scheduleDebouncedSync());
@@ -89,9 +126,7 @@ class _AppShellState extends ConsumerState<AppShell>
       body: IndexedStack(
         index: _currentIndex,
         children: [
-          HomeScreen(
-            onOpenSpends: () => setState(() => _currentIndex = 1),
-          ),
+          HomeScreen(onOpenSpends: () => setState(() => _currentIndex = 1)),
           const SpendsScreen(),
           const RegularsScreen(),
           const SettingsScreen(),

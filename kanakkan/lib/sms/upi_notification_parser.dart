@@ -30,6 +30,13 @@ class UpiNotificationParser {
     r'\b([a-zA-Z0-9._-]{2,}@[a-zA-Z0-9]{2,})\b',
   );
 
+  static final RegExp _invalidStatusRegex = RegExp(
+    r'\b(?:failed|unsuccessful|declined|pending|processing|'
+    r'cancelled|canceled|rejected|timed out|not successful|'
+    r'will be refunded|refund initiated)\b',
+    caseSensitive: false,
+  );
+
   static final RegExp _ignoreRegex = RegExp(
     r'\b(request|requested|reminded|collect|offer|scratch|reward|cashback\s+unlocked|mandate\s+created|otp|one[\s-]*time[\s-]*password|verification\s*code|mpin|cvv)\b',
     caseSensitive: false,
@@ -52,7 +59,11 @@ class UpiNotificationParser {
     required DateTime timestamp,
   }) {
     final combined = '$title $text'.replaceAll(RegExp(r'\s+'), ' ').trim();
-    if (combined.isEmpty || _ignoreRegex.hasMatch(combined)) return null;
+    if (combined.isEmpty ||
+        _ignoreRegex.hasMatch(combined) ||
+        _invalidStatusRegex.hasMatch(combined)) {
+      return null;
+    }
 
     final amountMatch = _amountRegex.firstMatch(combined);
     if (amountMatch == null) return null;
@@ -67,7 +78,8 @@ class UpiNotificationParser {
     final type = isCredit && !isDebit ? 'credit' : 'debit';
 
     final upiVpa = _upiVpaRegex.firstMatch(combined)?.group(1);
-    final payee = _extractPayee(title, text) ?? upiVpa ?? _appLabel(packageName);
+    final payee =
+        _extractPayee(title, text) ?? upiVpa ?? _appLabel(packageName);
 
     return ParsedUpiNotification(
       appName: _appLabel(packageName),

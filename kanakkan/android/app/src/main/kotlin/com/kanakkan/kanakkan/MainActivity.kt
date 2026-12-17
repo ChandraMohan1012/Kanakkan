@@ -29,6 +29,11 @@ class MainActivity : FlutterFragmentActivity() {
     private var pendingPermissionResult: MethodChannel.Result? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
@@ -90,6 +95,28 @@ class MainActivity : FlutterFragmentActivity() {
                                 )
                             )
                         )
+                    }
+                    "updateHomeWidget" -> {
+                        val totalText = call.argument<String>("totalText") ?: "₹0"
+                        val cashText = call.argument<String>("cashText") ?: "₹0"
+                        val bankText = call.argument<String>("bankText") ?: "₹0"
+                        KanakkanWidgetProvider.updateBalances(
+                            applicationContext,
+                            totalText,
+                            cashText,
+                            bankText
+                        )
+                        result.success(true)
+                    }
+                    "consumeQuickSpendLaunch" -> {
+                        val shouldOpen = intent?.getBooleanExtra(
+                            KanakkanWidgetProvider.EXTRA_OPEN_QUICK_SPEND,
+                            false
+                        ) ?: false
+                        if (shouldOpen) {
+                            intent?.removeExtra(KanakkanWidgetProvider.EXTRA_OPEN_QUICK_SPEND)
+                        }
+                        result.success(shouldOpen)
                     }
                     else -> result.notImplemented()
                 }
