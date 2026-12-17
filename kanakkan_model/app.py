@@ -463,165 +463,315 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Kanakkan CFO — Model & Forecaster Lab</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Plus+Jakarta+Sans:wght@700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@700;800&display=swap" rel="stylesheet">
   <style>
     :root {
-      --bg: #0F1413; --card: #171E1C; --teal: #0F766E; --mint: #CCFBF1;
-      --text: #F6F8F7; --muted: #9CA3AF; --border: rgba(255,255,255,0.09);
+      --canvas: #EEF3F2;
+      --surface: #FFFFFF;
+      --teal: #0F766E;
+      --teal-deep: #0B4F4A;
+      --teal-dark: #083B37;
+      --ink: #0F1413;
+      --muted: #64748B;
+      --gold: #D49B35;
+      --gold-hover: #BF8826;
+      --mint: #CCFBF1;
+      --border: #E2E8F0;
+      --ok: #15803D;
+      --bad: #B91C1C;
     }
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: 'Inter', sans-serif; background: var(--bg); color: var(--text); padding: 16px; }
-    .wrap { max-width: 820px; margin: 0 auto; }
-    h1, h2, h3 { font-family: 'Plus Jakarta Sans', sans-serif; margin: 0 0 8px; }
-    .header { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
-    .logo { width: 42px; height: 42px; border-radius: 12px; background: var(--teal); display: grid; place-items: center; font-weight: 800; font-size: 20px; }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 16px; margin-bottom: 14px; }
-    .row { display: flex; gap: 10px; flex-wrap: wrap; }
-    .col { flex: 1; min-width: 160px; }
-    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
-    input, select { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: #0B100F; color: var(--text); font-size: 14px; }
-    button { background: var(--teal); color: #fff; border: none; padding: 11px 16px; border-radius: 10px; font-weight: 600; cursor: pointer; font-size: 14px; }
-    button.secondary { background: #232D2A; }
-    .tabs { display: flex; gap: 8px; margin-bottom: 14px; }
-    .tab { flex: 1; text-align: center; padding: 10px; border-radius: 10px; background: var(--card); border: 1px solid var(--border); cursor: pointer; font-weight: 600; }
-    .tab.active { background: var(--teal); border-color: var(--teal); }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 10px; }
-    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); }
-    .pill { display: inline-block; padding: 3px 9px; border-radius: 20px; font-size: 12px; font-weight: 700; background: rgba(15,118,110,0.25); color: var(--mint); }
+    body {
+      margin: 0; font-family: 'Inter', sans-serif;
+      background: linear-gradient(135deg, #DCE7E5 0%, #EEF3F2 55%, #E3ECEA 100%);
+      color: var(--ink); min-height: 100vh; padding: 18px;
+    }
+    h1, h2, h3, h4 { font-family: 'Plus Jakarta Sans', sans-serif; margin: 0; }
+    .shell {
+      max-width: 1120px; margin: 0 auto; background: var(--canvas);
+      border-radius: 28px; display: flex; min-height: 680px;
+      box-shadow: 0 24px 60px rgba(15, 20, 19, 0.14); overflow: hidden;
+    }
+    .sidebar {
+      width: 240px; flex-shrink: 0;
+      background: linear-gradient(180deg, var(--teal-deep) 0%, var(--teal-dark) 100%);
+      color: #fff; padding: 26px 0 22px 18px;
+      display: flex; flex-direction: column; justify-content: space-between;
+    }
+    .brand { display: flex; align-items: center; gap: 11px; padding-right: 18px; margin-bottom: 20px; }
+    .logo {
+      width: 42px; height: 42px; border-radius: 13px; background: var(--ink);
+      color: #fff; display: grid; place-items: center; font-weight: 800; font-size: 20px;
+      font-family: 'Plus Jakarta Sans', sans-serif;
+      box-shadow: 0 6px 16px rgba(0,0,0,0.28);
+    }
+    .user-box {
+      padding: 12px 14px; margin-right: 18px; margin-bottom: 18px;
+      background: rgba(255,255,255,0.08); border-radius: 14px;
+    }
+    .user-email { font-size: 12px; font-weight: 600; color: #E2F4F1; word-break: break-all; }
+    .user-bal { font-size: 18px; font-weight: 800; font-family: 'Plus Jakarta Sans', sans-serif; margin-top: 4px; color: #fff; }
+    .nav { display: flex; flex-direction: column; gap: 6px; }
+    .nav-btn {
+      display: flex; align-items: center; gap: 10px;
+      padding: 12px 16px; border-radius: 26px 0 0 26px;
+      cursor: pointer; font-weight: 600; font-size: 13.5px;
+      color: rgba(255,255,255,0.78); transition: all .18s ease;
+    }
+    .nav-btn:hover { color: #fff; background: rgba(255,255,255,0.08); }
+    .nav-btn.active { background: var(--canvas); color: var(--teal-deep); font-weight: 700; }
+    .side-foot { padding-right: 18px; font-size: 11.5px; color: rgba(255,255,255,0.72); }
+    .main { flex: 1; padding: 22px 24px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+    .pill-bar {
+      background: var(--surface); border-radius: 20px; padding: 14px 16px;
+      box-shadow: 0 8px 24px rgba(15, 20, 19, 0.05);
+    }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
+    .col { flex: 1; min-width: 140px; }
+    label { display: block; font-size: 11px; font-weight: 600; color: var(--muted); margin-bottom: 4px; text-transform: uppercase; letter-spacing: .4px; }
+    input, select {
+      width: 100%; padding: 10px 12px; border-radius: 12px;
+      border: 1px solid var(--border); background: #F8FAFC; color: var(--ink);
+      font-size: 13.5px; font-family: inherit;
+    }
+    input:focus { outline: none; border-color: var(--teal); background: #fff; }
+    button {
+      background: var(--gold); color: #fff; border: none;
+      padding: 11px 18px; border-radius: 22px; font-weight: 700;
+      cursor: pointer; font-size: 13.5px; font-family: inherit; white-space: nowrap;
+      transition: background .15s ease;
+    }
+    button:hover { background: var(--gold-hover); }
+    button.teal { background: var(--teal); }
+    button.teal:hover { background: var(--teal-deep); }
+    button.ghost { background: #E2ECEA; color: var(--teal-deep); padding: 7px 13px; font-size: 12px; }
+    .split { display: grid; grid-template-columns: 1.65fr 1fr; gap: 16px; align-items: start; }
+    .card {
+      background: var(--surface); border-radius: 20px; padding: 18px;
+      box-shadow: 0 8px 24px rgba(15, 20, 19, 0.05);
+    }
+    .teal-card {
+      background: linear-gradient(160deg, var(--teal) 0%, var(--teal-dark) 100%);
+      color: #fff; border-radius: 20px; padding: 20px;
+      box-shadow: 0 12px 28px rgba(15, 118, 110, 0.25);
+    }
+    .kpi-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+    .kpi { background: rgba(255,255,255,0.11); border-radius: 14px; padding: 10px 12px; }
+    .kpi-lbl { font-size: 11px; color: rgba(255,255,255,0.75); }
+    .kpi-val { font-size: 20px; font-weight: 800; font-family: 'Plus Jakarta Sans', sans-serif; margin-top: 2px; }
+    .chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0 6px; }
+    .chip {
+      padding: 6px 12px; border-radius: 18px; font-size: 12px; font-weight: 600;
+      background: #EEF3F2; color: var(--muted); cursor: pointer; border: none;
+    }
+    .chip.active { background: var(--teal); color: #fff; }
+    .table-wrap { max-height: 390px; overflow-y: auto; margin-top: 6px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th { position: sticky; top: 0; background: #fff; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .4px; }
+    th, td { text-align: left; padding: 9px 6px; border-bottom: 1px solid var(--border); }
+    .pill {
+      display: inline-block; padding: 4px 10px; border-radius: 20px;
+      font-size: 12px; font-weight: 700; background: var(--mint); color: var(--teal-deep);
+    }
     .muted { color: var(--muted); font-size: 12px; }
-    .hidden { display: none; }
-    .ok { color: #4ADE80; font-weight: 700; }
-    .bad { color: #F87171; font-weight: 700; }
+    .hidden { display: none !important; }
+    .ok { color: var(--ok); font-weight: 700; }
+    .bad { color: var(--bad); font-weight: 700; }
+    @media (max-width: 860px) {
+      body { padding: 8px; }
+      .shell { flex-direction: column; border-radius: 20px; }
+      .sidebar { width: 100%; padding: 14px 16px; }
+      .nav { flex-direction: row; flex-wrap: wrap; gap: 6px; }
+      .nav-btn { border-radius: 18px; padding: 8px 12px; }
+      .split { grid-template-columns: 1fr; }
+    }
   </style>
 </head>
 <body>
-<div class="wrap">
-  <div class="header">
-    <div class="logo">K</div>
+<div class="shell">
+  <aside class="sidebar">
     <div>
-      <h2>Kanakkan CFO Lab</h2>
-      <div class="muted">100% Real Supabase Data • ML Classifier + Goal & Wealth Forecaster</div>
-    </div>
-  </div>
-
-  <div class="card">
-    <div class="row" style="align-items:flex-end;">
-      <div class="col">
-        <label>Supabase Email</label>
-        <input id="email" type="email" placeholder="your@email.com" />
-      </div>
-      <div class="col">
-        <label>Password</label>
-        <input id="password" type="password" placeholder="••••••" />
-      </div>
-      <div>
-        <button onclick="syncAndTrain()">Sync & Train Real Data</button>
-      </div>
-    </div>
-    <div id="syncStatus" class="muted" style="margin-top:8px;"></div>
-  </div>
-
-  <div class="tabs">
-    <div id="tabBtn1" class="tab active" onclick="switchTab(1)">ML Scorecard & Test</div>
-    <div id="tabBtn2" class="tab" onclick="switchTab(2)">CFO: Buy a Goal ⇄ Grow Wealth</div>
-    <div id="tabBtn3" class="tab" onclick="switchTab(3)">Monitor & Audit (Read-Only)</div>
-  </div>
-
-  <div id="tab1">
-    <div class="card">
-      <h3>Verification Scorecard (Actual vs Predicted)</h3>
-      <div id="scoreSummary" class="muted">Click "Sync & Train Real Data" to evaluate on your real Supabase transactions.</div>
-      <div style="overflow-x:auto;">
-        <table id="scoreTable" class="hidden">
-          <thead><tr><th>Payee</th><th>Amount</th><th>Actual</th><th>Predicted</th><th>Conf</th><th>Match</th></tr></thead>
-          <tbody></tbody>
-        </table>
-      </div>
-    </div>
-
-    <div class="card">
-      <h3>Test New Spend Prediction</h3>
-      <div class="row" style="align-items:flex-end;">
-        <div class="col"><label>Payee</label><input id="pPayee" placeholder="e.g. Kailash Cafe" /></div>
-        <div class="col"><label>Amount (₹)</label><input id="pAmt" type="number" value="104" /></div>
-        <div class="col"><label>Hour (0-23)</label><input id="pHour" type="number" value="16" /></div>
-        <div><button class="secondary" onclick="testPredict()">Predict</button></div>
-      </div>
-      <div id="predResult" style="margin-top:10px;"></div>
-    </div>
-  </div>
-
-  <div id="tab2" class="hidden">
-    <div class="tabs">
-      <div id="modeBtn1" class="tab active" onclick="switchCfoMode(1)">Mode 1: Buy a Goal</div>
-      <div id="modeBtn2" class="tab" onclick="switchCfoMode(2)">Mode 2: Grow Wealth</div>
-    </div>
-
-    <div id="cfoGoal" class="card">
-      <h3>Buy a Goal (Bike / Laptop / Phone)</h3>
-      <div class="row">
-        <div class="col"><label>Item Name</label><input id="gItem" value="Bike" /></div>
-        <div class="col"><label>Target Price (₹)</label><input id="gPrice" type="number" value="150000" /></div>
-        <div class="col"><label>Already Saved for Goal (₹)</label><input id="gSaved" type="number" value="0" /></div>
-      </div>
-      <div class="row" style="margin-top:10px;">
-        <div class="col"><label>Monthly Saving (₹)</label><input id="gMonthly" type="number" value="5000" /></div>
-        <div class="col"><label>RD Return % (Assumed)</label><input id="gRet" type="number" value="7" step="0.5" /></div>
-        <div class="col"><label>Price Inflation %</label><input id="gInf" type="number" value="0" step="0.5" /></div>
-        <div class="col"><label>Extra Daily Want Cut (₹)</label><input id="gCut" type="number" value="50" /></div>
-      </div>
-      <div style="margin-top:12px;"><button onclick="runGoal()">Calculate Goal Timeline</button></div>
-      <div id="goalOut" style="margin-top:12px;"></div>
-    </div>
-
-    <div id="cfoWealth" class="card hidden">
-      <h3>Grow Wealth (Assumed Benchmark Comparison)</h3>
-      <div class="row">
-        <div class="col"><label>Monthly Saving (₹)</label><input id="wMonthly" type="number" value="5000" /></div>
-        <div class="col"><label>Years</label><input id="wYears" type="number" value="5" /></div>
-        <div class="col"><label>SIP Assumed Return %</label><input id="wSip" type="number" value="12" step="0.5" /></div>
-        <div class="col"><label>Lump Sum / Available (₹)</label><input id="wAvail" type="number" value="10000" /></div>
-      </div>
-      <div style="margin-top:12px;"><button onclick="runWealth()">Compare Wealth + Live ETF Rates</button></div>
-      <div id="wealthOut" style="margin-top:12px;"></div>
-    </div>
-  </div>
-
-  <div id="tab3" class="hidden">
-    <div class="card">
-      <div class="row" style="justify-content:space-between; align-items:center;">
+      <div class="brand">
+        <div class="logo">K</div>
         <div>
-          <h3>Capture & Sync Health (Read-Only)</h3>
-          <div id="monSyncMeta" class="muted">Click "Sync & Train Real Data" or Refresh to inspect cloud state.</div>
+          <div style="font-family:'Plus Jakarta Sans',sans-serif;font-weight:800;font-size:17px;">kanakkan</div>
+          <div style="font-size:11px;opacity:.75;">CFO & ML Lab</div>
         </div>
-        <button class="secondary" onclick="loadMonitor()">Refresh Monitor</button>
       </div>
-      <div id="monHealth" style="margin-top:10px;"></div>
+      <div class="user-box">
+        <div id="sideEmail" class="user-email">Not signed in</div>
+        <div id="sideBal" class="user-bal">₹—</div>
+        <div id="sideGoal" style="font-size:11px;color:#CCFBF1;margin-top:2px;">Goal: ₹—</div>
+      </div>
+      <nav class="nav">
+        <div id="tabBtn1" class="nav-btn active" onclick="switchTab(1)">ML Scorecard</div>
+        <div id="tabBtn2" class="nav-btn" onclick="switchTab(2); switchCfoMode(1);">Buy a Goal</div>
+        <div id="tabBtn4" class="nav-btn" onclick="switchTab(2); switchCfoMode(2);">Grow Wealth</div>
+        <div id="tabBtn3" class="nav-btn" onclick="switchTab(3)">Monitor & Audit</div>
+      </nav>
     </div>
-    <div class="card">
-      <h3>Feature Usage (Local IST Days: Used vs Unused)</h3>
-      <div id="monUsage" class="muted">No data loaded yet.</div>
+    <div class="side-foot">
+      <div id="syncStatus">Sign in to sync real Supabase data.</div>
+      <button class="ghost" style="margin-top:8px;width:100%;" onclick="toggleAuthBox()">Account / Re-Sync</button>
     </div>
-    <div class="card">
-      <h3>Cloud Balance & Data Audit (Read-Only)</h3>
-      <div id="monAudit" class="muted">No data loaded yet.</div>
+  </aside>
+
+  <main class="main">
+    <div id="authCard" class="pill-bar">
+      <div class="row">
+        <div class="col">
+          <label>Supabase Email</label>
+          <input id="email" type="email" placeholder="your@email.com" />
+        </div>
+        <div class="col">
+          <label>Password</label>
+          <input id="password" type="password" placeholder="••••••" />
+        </div>
+        <div>
+          <button class="teal" onclick="syncAndTrain()">Sync & Train Real Data</button>
+        </div>
+      </div>
     </div>
-  </div>
+
+    <div id="tab1">
+      <div class="pill-bar" style="margin-bottom:16px;">
+        <div class="row">
+          <div class="col" style="flex:1.6;">
+            <label>Test New Spend — Payee</label>
+            <input id="pPayee" placeholder="e.g. Kailash Cafe" />
+          </div>
+          <div class="col">
+            <label>Amount (₹)</label>
+            <input id="pAmt" type="number" value="104" />
+          </div>
+          <div class="col">
+            <label>Hour (0–23)</label>
+            <input id="pHour" type="number" value="16" min="0" max="23" />
+          </div>
+          <div>
+            <button onclick="testPredict()">Predict</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="split">
+        <div class="card">
+          <div class="row" style="justify-content:space-between;align-items:center;">
+            <h3>Verification Scorecard</h3>
+            <span id="scoreSummary" class="muted">Click "Sync & Train Real Data" to evaluate on your real Supabase transactions.</span>
+          </div>
+          <div class="chips">
+            <button class="chip active" onclick="setScoreFilter('all', this)">All</button>
+            <button class="chip" onclick="setScoreFilter('errors', this)">✗ Mismatches</button>
+            <button class="chip" onclick="setScoreFilter('need', this)">Need</button>
+            <button class="chip" onclick="setScoreFilter('want', this)">Want</button>
+            <button class="chip" onclick="setScoreFilter('saving', this)">Saving</button>
+          </div>
+          <div class="table-wrap">
+            <table id="scoreTable" class="hidden">
+              <thead><tr><th>Payee</th><th>Amount</th><th>Actual</th><th>Predicted</th><th>Conf</th><th>Match</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="teal-card">
+          <div style="font-size:11px;text-transform:uppercase;letter-spacing:.7px;opacity:.8;">Model Health & Live Output</div>
+          <div class="kpi-grid">
+            <div class="kpi"><div class="kpi-lbl">Accuracy</div><div id="kpiAcc" class="kpi-val">—</div></div>
+            <div class="kpi"><div class="kpi-lbl">Macro F1</div><div id="kpiF1" class="kpi-val">—</div></div>
+            <div class="kpi"><div class="kpi-lbl">Tagged Debits</div><div id="kpiTagged" class="kpi-val">—</div></div>
+            <div class="kpi"><div class="kpi-lbl">Mismatches</div><div id="kpiMiss" class="kpi-val">—</div></div>
+          </div>
+          <div style="margin-top:16px;padding-top:14px;border-top:1px solid rgba(255,255,255,0.16);">
+            <div style="font-size:12px;opacity:.85;margin-bottom:6px;">Live Prediction Result</div>
+            <div id="predResult" style="font-size:14px;color:#CCFBF1;">Enter a payee above and click Predict.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="tab2" class="hidden">
+      <div class="chips" style="margin-top:0;">
+        <button id="modeBtn1" class="chip active" onclick="switchCfoMode(1)">Mode 1: Buy a Goal</button>
+        <button id="modeBtn2" class="chip" onclick="switchCfoMode(2)">Mode 2: Grow Wealth</button>
+      </div>
+
+      <div id="cfoGoal" class="card">
+        <h3>Buy a Goal (Bike / Laptop / Phone)</h3>
+        <div class="row" style="margin-top:10px;">
+          <div class="col"><label>Item Name</label><input id="gItem" value="Bike" /></div>
+          <div class="col"><label>Target Price (₹)</label><input id="gPrice" type="number" value="150000" /></div>
+          <div class="col"><label>Already Saved for Goal (₹)</label><input id="gSaved" type="number" value="0" /></div>
+        </div>
+        <div class="row" style="margin-top:10px;">
+          <div class="col"><label>Monthly Saving (₹)</label><input id="gMonthly" type="number" value="5000" /></div>
+          <div class="col"><label>RD Return % (Assumed)</label><input id="gRet" type="number" value="7" step="0.5" /></div>
+          <div class="col"><label>Price Inflation %</label><input id="gInf" type="number" value="0" step="0.5" /></div>
+          <div class="col"><label>Extra Daily Want Cut (₹)</label><input id="gCut" type="number" value="50" /></div>
+        </div>
+        <div style="margin-top:14px;"><button onclick="runGoal()">Calculate Goal Timeline</button></div>
+        <div id="goalOut" style="margin-top:12px;"></div>
+      </div>
+
+      <div id="cfoWealth" class="card hidden">
+        <h3>Grow Wealth (Assumed Benchmark Comparison)</h3>
+        <div class="row" style="margin-top:10px;">
+          <div class="col"><label>Monthly Saving (₹)</label><input id="wMonthly" type="number" value="5000" /></div>
+          <div class="col"><label>Years</label><input id="wYears" type="number" value="5" /></div>
+          <div class="col"><label>SIP Assumed Return %</label><input id="wSip" type="number" value="12" step="0.5" /></div>
+          <div class="col"><label>Lump Sum / Available (₹)</label><input id="wAvail" type="number" value="10000" /></div>
+        </div>
+        <div style="margin-top:14px;"><button onclick="runWealth()">Compare Wealth + Live ETF Rates</button></div>
+        <div id="wealthOut" style="margin-top:12px;"></div>
+      </div>
+    </div>
+
+    <div id="tab3" class="hidden">
+      <div class="card" style="margin-bottom:14px;">
+        <div class="row" style="justify-content:space-between;align-items:center;">
+          <div>
+            <h3>Capture & Sync Health (Read-Only)</h3>
+            <div id="monSyncMeta" class="muted">Click "Sync & Train Real Data" or Refresh to inspect cloud state.</div>
+          </div>
+          <button class="teal" onclick="loadMonitor()">Refresh Monitor</button>
+        </div>
+        <div id="monHealth" style="margin-top:10px;"></div>
+      </div>
+      <div class="split">
+        <div class="card">
+          <h3>Feature Usage (Local IST Days: Used vs Unused)</h3>
+          <div id="monUsage" class="muted" style="margin-top:8px;">No data loaded yet.</div>
+        </div>
+        <div class="card">
+          <h3>Cloud Balance & Data Audit (Read-Only)</h3>
+          <div id="monAudit" class="muted" style="margin-top:8px;">No data loaded yet.</div>
+        </div>
+      </div>
+    </div>
+  </main>
 </div>
 
 <script>
   const hasEnv = __HAS_ENV_CREDS__;
+  let lastScorecard = null;
+  let activeScoreFilter = 'all';
+
   function creds() {
     const email = document.getElementById('email').value.trim();
     const password = document.getElementById('password').value;
     return (email && password) ? { email, password } : {};
+  }
+  function toggleAuthBox() {
+    document.getElementById('authCard').classList.toggle('hidden');
   }
   function switchTab(n) {
     document.getElementById('tab1').classList.toggle('hidden', n !== 1);
     document.getElementById('tab2').classList.toggle('hidden', n !== 2);
     document.getElementById('tab3').classList.toggle('hidden', n !== 3);
     document.getElementById('tabBtn1').classList.toggle('active', n === 1);
-    document.getElementById('tabBtn2').classList.toggle('active', n === 2);
+    document.getElementById('tabBtn2').classList.toggle('active', n === 2 && !document.getElementById('cfoGoal').classList.contains('hidden'));
+    document.getElementById('tabBtn4').classList.toggle('active', n === 2 && !document.getElementById('cfoWealth').classList.contains('hidden'));
     document.getElementById('tabBtn3').classList.toggle('active', n === 3);
   }
   function switchCfoMode(n) {
@@ -629,6 +779,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     document.getElementById('cfoWealth').classList.toggle('hidden', n !== 2);
     document.getElementById('modeBtn1').classList.toggle('active', n === 1);
     document.getElementById('modeBtn2').classList.toggle('active', n === 2);
+    if (!document.getElementById('tab2').classList.contains('hidden')) {
+      document.getElementById('tabBtn2').classList.toggle('active', n === 1);
+      document.getElementById('tabBtn4').classList.toggle('active', n === 2);
+    }
   }
   // Only interpolate text or quoted class names. Keep all markup static.
   function markup(parts, ...values) {
@@ -636,7 +790,14 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     return values.reduce((html, value, i) =>
       html + String(value).replace(/[&<>"']/g, c => entities[c]) + parts[i + 1], parts[0]);
   }
+  function setScoreFilter(filter, btn) {
+    activeScoreFilter = filter;
+    btn.parentElement.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
+    btn.classList.add('active');
+    if (lastScorecard) renderScorecard(lastScorecard);
+  }
   function renderScorecard(d) {
+    lastScorecard = d;
     const sum = document.getElementById('scoreSummary');
     const tbl = document.getElementById('scoreTable');
     const tbody = tbl.querySelector('tbody');
@@ -646,10 +807,18 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       tbl.classList.add('hidden');
       return;
     }
-    const f1 = d.macro_f1_pct != null ? ` • Macro F1: ${d.macro_f1_pct}%` : '';
-    sum.innerHTML = markup`<span class="pill">Accuracy: ${d.accuracy_pct}% (${d.matched_count}/${d.tested_count})${f1}</span> &nbsp; ${d.evaluation_method} • Real tagged debits: ${d.tagged_debits_count}`;
+    document.getElementById('kpiAcc').textContent = d.accuracy_pct + '%';
+    document.getElementById('kpiF1').textContent = d.macro_f1_pct != null ? d.macro_f1_pct + '%' : '—';
+    document.getElementById('kpiTagged').textContent = String(d.tagged_debits_count);
+    document.getElementById('kpiMiss').textContent = String(d.tested_count - d.matched_count);
+    sum.textContent = `${d.matched_count}/${d.tested_count} matched • ${d.evaluation_method}`;
     tbl.classList.remove('hidden');
-    for (const r of d.rows) {
+    const rows = d.rows.filter(r => {
+      if (activeScoreFilter === 'errors') return !r.match;
+      if (activeScoreFilter === 'need' || activeScoreFilter === 'want' || activeScoreFilter === 'saving') return r.actual === activeScoreFilter;
+      return true;
+    });
+    for (const r of rows) {
       const row = tbody.insertRow();
       for (const value of [r.payee, '₹' + r.amount_inr, r.actual, r.predicted, r.confidence_pct + '%']) {
         row.insertCell().textContent = value;
@@ -703,7 +872,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   }
   async function syncAndTrain() {
     const st = document.getElementById('syncStatus');
-    st.textContent = 'Signing in & training on real Supabase data...';
+    st.textContent = 'Signing in & training on real data...';
     try {
       if (pendingAuth) await pendingAuth;
       if (creds().email || (session && document.getElementById('email').value.trim().toLowerCase() !== session.email && !hasEnv)) session = null;
@@ -717,7 +886,11 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       if (!trRes.ok) throw new Error(tr.detail || 'Train failed');
       renderScorecard(tr);
       if (snRes.ok) {
-        st.textContent = `Synced ${sn.email}: ${sn.transactions_count} transactions • Total Balance ₹${sn.total_balance_inr} • Savings Goal ₹${sn.savings_goal_inr}`;
+        document.getElementById('sideEmail').textContent = sn.email;
+        document.getElementById('sideBal').textContent = '₹' + sn.total_balance_inr.toLocaleString('en-IN');
+        document.getElementById('sideGoal').textContent = `Goal: ₹${sn.savings_goal_inr} • ${sn.transactions_count} txns`;
+        st.textContent = `Synced ${sn.transactions_count} real transactions`;
+        document.getElementById('authCard').classList.add('hidden');
         if (sn.savings_goal_inr > 0) {
           document.getElementById('gMonthly').value = sn.savings_goal_inr;
           document.getElementById('wMonthly').value = sn.savings_goal_inr;
