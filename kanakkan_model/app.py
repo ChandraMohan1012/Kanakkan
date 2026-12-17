@@ -216,14 +216,49 @@ def api_snapshot(
             / 100.0,
             2,
         )
+        cash_inr = round(
+            sum(int(a.get("balance_paise", 0)) for a in snap.accounts if a.get("is_cash")) / 100.0, 2
+        )
+        bank_inr = round(total_balance_inr - cash_inr, 2)
+        bucket_totals = {"need": 0.0, "want": 0.0, "saving": 0.0}
+        for t in snap.transactions:
+            if t.get("type") == "debit":
+                b = str(t.get("bucket") or "")
+                if b in bucket_totals:
+                    bucket_totals[b] = round(
+                        bucket_totals[b] + int(t.get("amount_paise", 0)) / 100.0, 2
+                    )
+        recent_txns = [
+            {
+                "payee": t.get("payee") or "Unknown",
+                "amount_inr": round(int(t.get("amount_paise", 0)) / 100.0, 2),
+                "type": t.get("type") or "debit",
+                "bucket": t.get("bucket") or "",
+                "source": t.get("source") or "manual",
+                "timestamp": t.get("timestamp") or "",
+            }
+            for t in snap.transactions[:10]
+        ]
         return {
             "email": snap.email,
             "accounts_count": len(snap.accounts),
             "transactions_count": len(snap.transactions),
             "total_balance_inr": total_balance_inr,
+            "cash_balance_inr": cash_inr,
+            "bank_balance_inr": bank_inr,
             "salary_inr": salary_inr,
             "savings_goal_inr": goal_inr,
             "allocated_saving_inr": saving_txns_inr,
+            "bucket_totals_inr": bucket_totals,
+            "accounts": [
+                {
+                    "name": a.get("name"),
+                    "is_cash": bool(a.get("is_cash")),
+                    "balance_inr": round(int(a.get("balance_paise", 0)) / 100.0, 2),
+                }
+                for a in snap.accounts
+            ],
+            "recent_transactions": recent_txns,
         }
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -509,7 +544,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       padding: 12px 14px; margin-right: 18px; margin-bottom: 18px;
       background: rgba(255,255,255,0.08); border-radius: 14px;
     }
-    .user-email { font-size: 12px; font-weight: 600; color: #E2F4F1; word-break: break-all; }
+    .user-email { font-size: 12px; font-weight: 600; color: #E2F4F1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .user-bal { font-size: 18px; font-weight: 800; font-family: 'Plus Jakarta Sans', sans-serif; margin-top: 4px; color: #fff; }
     .nav { position: relative; display: flex; flex-direction: column; gap: 6px; }
     .nav-indicator {
@@ -566,6 +601,20 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     button.teal:hover { background: var(--teal-deep); }
     button.ghost { background: #E2ECEA; color: var(--teal-deep); padding: 7px 13px; font-size: 12px; }
     .split { display: grid; grid-template-columns: 1.65fr 1fr; gap: 16px; align-items: start; }
+    .split-even { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+    .topbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 12px; }
+    .stat-box { background: #F8FAFC; border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px; }
+    .stat-lbl { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; }
+    .stat-val { font-size: 15px; font-weight: 700; color: var(--ink); margin-top: 4px; }
+    .dup-item {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      padding: 10px 12px; border-radius: 12px; background: #F8FAFC;
+      border: 1px solid var(--border); margin-top: 8px;
+    }
+    .dup-name { font-size: 13.5px; font-weight: 600; color: var(--ink); }
+    .dup-time { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .dup-amt { font-size: 14px; font-weight: 700; color: var(--ink); white-space: nowrap; }
     .card {
       background: var(--surface); border-radius: 20px; padding: 18px;
       box-shadow: 0 8px 24px rgba(15, 20, 19, 0.05);
@@ -605,7 +654,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       .nav-indicator { display: none; }
       .nav-btn { border-radius: 18px; padding: 8px 12px; height: auto; }
       .nav-btn.active { background: var(--canvas); }
-      .split { grid-template-columns: 1fr; }
+      .split, .split-even, .stat-grid { grid-template-columns: 1fr; }
       .login-card { flex-direction: column; }
       .login-left, .login-right { width: 100%; padding: 28px 24px; }
       .login-left { background: #F6F8F7; }
@@ -711,24 +760,59 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       </div>
       <nav class="nav">
         <div id="navIndicator" class="nav-indicator"></div>
-        <div id="tabBtn1" class="nav-btn active" onclick="switchTab(1)">ML Scorecard</div>
-        <div id="tabBtn2" class="nav-btn" onclick="switchTab(2); switchCfoMode(1);">Buy a Goal</div>
-        <div id="tabBtn4" class="nav-btn" onclick="switchTab(2); switchCfoMode(2);">Grow Wealth</div>
+        <div id="tabBtn0" class="nav-btn active" onclick="switchTab(0)">Home</div>
+        <div id="tabBtn1" class="nav-btn" onclick="switchTab(1)">ML Scorecard</div>
+        <div id="tabBtn2" class="nav-btn" onclick="switchTab(2)">CFO Planner</div>
         <div id="tabBtn3" class="nav-btn" onclick="switchTab(3)">Monitor & Audit</div>
       </nav>
     </div>
     <div class="side-foot">
       <div id="syncStatus">Ready</div>
-      <div style="display:flex;gap:6px;margin-top:8px;">
-        <button class="ghost" style="flex:1;" onclick="syncAndTrain()">↻ Re-Sync</button>
-        <button class="ghost" style="flex:1;" onclick="signOutUi()">Sign Out</button>
-      </div>
     </div>
   </aside>
 
   <main class="main">
+    <div class="topbar">
+      <h2 id="pageTitle" style="font-size:21px;color:var(--ink);">Home Overview</h2>
+      <div style="display:flex;gap:8px;">
+        <button class="ghost" onclick="syncAndTrain()">↻ Re-Sync</button>
+        <button class="ghost" onclick="signOutUi()">Sign Out</button>
+      </div>
+    </div>
 
-    <div id="tab1">
+    <div id="tab0">
+      <div class="split">
+        <div class="card">
+          <div class="row" style="justify-content:space-between;align-items:center;">
+            <h3>Recent Activity</h3>
+            <span id="homeTxnMeta" class="muted">Latest synced transactions</span>
+          </div>
+          <div id="homeRecentList" style="margin-top:10px;">
+            <div class="muted">No transactions synced yet.</div>
+          </div>
+        </div>
+
+        <div class="teal-card">
+          <div style="font-size:11px;text-transform:uppercase;letter-spacing:.7px;opacity:.8;">Balance &amp; Cycle Overview</div>
+          <div class="kpi-grid">
+            <div class="kpi"><div class="kpi-lbl">Total Balance</div><div id="homeTotalBal" class="kpi-val">₹—</div></div>
+            <div class="kpi"><div class="kpi-lbl">Savings Goal</div><div id="homeGoal" class="kpi-val">₹—</div></div>
+            <div class="kpi"><div class="kpi-lbl">Cash Wallet</div><div id="homeCash" class="kpi-val">₹—</div></div>
+            <div class="kpi"><div class="kpi-lbl">Bank Accounts</div><div id="homeBank" class="kpi-val">₹—</div></div>
+          </div>
+          <div style="margin-top:16px;padding-top:14px;border-top:1px solid rgba(255,255,255,0.16);">
+            <div style="font-size:12px;opacity:.85;margin-bottom:8px;">Spending Mix (Tagged Debits)</div>
+            <div id="homeMix" style="font-size:13.5px;color:#CCFBF1;">Need: ₹0 • Want: ₹0 • Saving: ₹0</div>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:16px;">
+            <button style="flex:1;" onclick="switchTab(1)">Open ML Lab</button>
+            <button class="ghost" style="flex:1;" onclick="switchTab(2)">Open CFO</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="tab1" class="hidden">
       <div class="pill-bar" style="margin-bottom:16px;">
         <div class="row">
           <div class="col" style="flex:1.6;">
@@ -787,38 +871,39 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     </div>
 
     <div id="tab2" class="hidden">
-      <div class="chips" style="margin-top:0;">
-        <button id="modeBtn1" class="chip active" onclick="switchCfoMode(1)">Mode 1: Buy a Goal</button>
-        <button id="modeBtn2" class="chip" onclick="switchCfoMode(2)">Mode 2: Grow Wealth</button>
-      </div>
+      <div class="split-even">
+        <div id="cfoGoal" class="card">
+          <h3>Mode 1: Buy a Goal (Bike / Laptop / Phone)</h3>
+          <div class="row" style="margin-top:10px;">
+            <div class="col"><label>Item Name</label><input id="gItem" value="Bike" /></div>
+            <div class="col"><label>Target Price (₹)</label><input id="gPrice" type="number" value="150000" /></div>
+          </div>
+          <div class="row" style="margin-top:10px;">
+            <div class="col"><label>Already Saved (₹)</label><input id="gSaved" type="number" value="0" /></div>
+            <div class="col"><label>Monthly Saving (₹)</label><input id="gMonthly" type="number" value="5000" /></div>
+          </div>
+          <div class="row" style="margin-top:10px;">
+            <div class="col"><label>RD Return %</label><input id="gRet" type="number" value="7" step="0.5" /></div>
+            <div class="col"><label>Inflation %</label><input id="gInf" type="number" value="0" step="0.5" /></div>
+            <div class="col"><label>Daily Cut (₹)</label><input id="gCut" type="number" value="50" /></div>
+          </div>
+          <div style="margin-top:14px;"><button onclick="runGoal()">Calculate Goal Timeline</button></div>
+          <div id="goalOut" style="margin-top:12px;"></div>
+        </div>
 
-      <div id="cfoGoal" class="card">
-        <h3>Buy a Goal (Bike / Laptop / Phone)</h3>
-        <div class="row" style="margin-top:10px;">
-          <div class="col"><label>Item Name</label><input id="gItem" value="Bike" /></div>
-          <div class="col"><label>Target Price (₹)</label><input id="gPrice" type="number" value="150000" /></div>
-          <div class="col"><label>Already Saved for Goal (₹)</label><input id="gSaved" type="number" value="0" /></div>
+        <div id="cfoWealth" class="card">
+          <h3>Mode 2: Grow Wealth (Benchmarks &amp; ETF)</h3>
+          <div class="row" style="margin-top:10px;">
+            <div class="col"><label>Monthly Saving (₹)</label><input id="wMonthly" type="number" value="5000" /></div>
+            <div class="col"><label>Years</label><input id="wYears" type="number" value="5" /></div>
+          </div>
+          <div class="row" style="margin-top:10px;">
+            <div class="col"><label>SIP Return %</label><input id="wSip" type="number" value="12" step="0.5" /></div>
+            <div class="col"><label>Lump Sum (₹)</label><input id="wAvail" type="number" value="10000" /></div>
+          </div>
+          <div style="margin-top:14px;"><button class="teal" onclick="runWealth()">Compare Wealth + Live ETF Rates</button></div>
+          <div id="wealthOut" style="margin-top:12px;"></div>
         </div>
-        <div class="row" style="margin-top:10px;">
-          <div class="col"><label>Monthly Saving (₹)</label><input id="gMonthly" type="number" value="5000" /></div>
-          <div class="col"><label>RD Return % (Assumed)</label><input id="gRet" type="number" value="7" step="0.5" /></div>
-          <div class="col"><label>Price Inflation %</label><input id="gInf" type="number" value="0" step="0.5" /></div>
-          <div class="col"><label>Extra Daily Want Cut (₹)</label><input id="gCut" type="number" value="50" /></div>
-        </div>
-        <div style="margin-top:14px;"><button onclick="runGoal()">Calculate Goal Timeline</button></div>
-        <div id="goalOut" style="margin-top:12px;"></div>
-      </div>
-
-      <div id="cfoWealth" class="card hidden">
-        <h3>Grow Wealth (Assumed Benchmark Comparison)</h3>
-        <div class="row" style="margin-top:10px;">
-          <div class="col"><label>Monthly Saving (₹)</label><input id="wMonthly" type="number" value="5000" /></div>
-          <div class="col"><label>Years</label><input id="wYears" type="number" value="5" /></div>
-          <div class="col"><label>SIP Assumed Return %</label><input id="wSip" type="number" value="12" step="0.5" /></div>
-          <div class="col"><label>Lump Sum / Available (₹)</label><input id="wAvail" type="number" value="10000" /></div>
-        </div>
-        <div style="margin-top:14px;"><button onclick="runWealth()">Compare Wealth + Live ETF Rates</button></div>
-        <div id="wealthOut" style="margin-top:12px;"></div>
       </div>
     </div>
 
@@ -870,26 +955,19 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     const ind = document.getElementById('navIndicator');
     if (active && ind) ind.style.transform = `translateY(${active.offsetTop}px)`;
   }
+  const _PAGE_TITLES = [
+    'Home Overview',
+    'ML Scorecard & Predictor',
+    'CFO Planner (Goal & Wealth)',
+    'Monitor & Audit (Read-Only)'
+  ];
   function switchTab(n) {
-    document.getElementById('tab1').classList.toggle('hidden', n !== 1);
-    document.getElementById('tab2').classList.toggle('hidden', n !== 2);
-    document.getElementById('tab3').classList.toggle('hidden', n !== 3);
-    document.getElementById('tabBtn1').classList.toggle('active', n === 1);
-    document.getElementById('tabBtn2').classList.toggle('active', n === 2 && !document.getElementById('cfoGoal').classList.contains('hidden'));
-    document.getElementById('tabBtn4').classList.toggle('active', n === 2 && !document.getElementById('cfoWealth').classList.contains('hidden'));
-    document.getElementById('tabBtn3').classList.toggle('active', n === 3);
-    moveNavIndicator();
-  }
-  function switchCfoMode(n) {
-    document.getElementById('cfoGoal').classList.toggle('hidden', n !== 1);
-    document.getElementById('cfoWealth').classList.toggle('hidden', n !== 2);
-    document.getElementById('modeBtn1').classList.toggle('active', n === 1);
-    document.getElementById('modeBtn2').classList.toggle('active', n === 2);
-    if (!document.getElementById('tab2').classList.contains('hidden')) {
-      document.getElementById('tabBtn2').classList.toggle('active', n === 1);
-      document.getElementById('tabBtn4').classList.toggle('active', n === 2);
-      moveNavIndicator();
+    for (let i = 0; i <= 3; i++) {
+      document.getElementById('tab' + i).classList.toggle('hidden', i !== n);
+      document.getElementById('tabBtn' + i).classList.toggle('active', i === n);
     }
+    document.getElementById('pageTitle').textContent = _PAGE_TITLES[n] || 'Home Overview';
+    moveNavIndicator();
   }
   // Only interpolate text or quoted class names. Keep all markup static.
   function markup(parts, ...values) {
@@ -999,8 +1077,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         document.getElementById('sideBal').textContent = '₹' + sn.total_balance_inr.toLocaleString('en-IN');
         document.getElementById('sideGoal').textContent = `Goal: ₹${sn.savings_goal_inr} • ${sn.transactions_count} txns`;
         st.textContent = `Synced ${sn.transactions_count} real transactions`;
+        renderHome(sn);
         document.getElementById('loginScreen').classList.add('hidden');
         document.getElementById('appShell').classList.remove('hidden');
+        switchTab(0);
         if (sn.savings_goal_inr > 0) {
           document.getElementById('gMonthly').value = sn.savings_goal_inr;
           document.getElementById('wMonthly').value = sn.savings_goal_inr;
@@ -1013,6 +1093,30 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       st.textContent = 'Error: ' + e.message;
       lst.textContent = 'Error: ' + e.message;
     }
+  }
+  function renderHome(sn) {
+    document.getElementById('homeTotalBal').textContent = '₹' + sn.total_balance_inr.toLocaleString('en-IN');
+    document.getElementById('homeGoal').textContent = '₹' + sn.savings_goal_inr.toLocaleString('en-IN');
+    document.getElementById('homeCash').textContent = '₹' + (sn.cash_balance_inr ?? 0).toLocaleString('en-IN');
+    document.getElementById('homeBank').textContent = '₹' + (sn.bank_balance_inr ?? 0).toLocaleString('en-IN');
+    const mix = sn.bucket_totals_inr || {};
+    document.getElementById('homeMix').textContent =
+      `Need: ₹${(mix.need || 0).toLocaleString('en-IN')} • Want: ₹${(mix.want || 0).toLocaleString('en-IN')} • Saving: ₹${(mix.saving || 0).toLocaleString('en-IN')}`;
+    document.getElementById('homeTxnMeta').textContent = `Showing latest ${(sn.recent_transactions || []).length} of ${sn.transactions_count}`;
+    let html = '';
+    for (const t of (sn.recent_transactions || [])) {
+      const sign = t.type === 'credit' ? '+' : '−';
+      const cls = t.type === 'credit' ? 'ok' : '';
+      const tag = t.bucket ? t.bucket.toUpperCase() : t.type.toUpperCase();
+      html += markup`<div class="dup-item">
+        <div>
+          <div class="dup-name">${t.payee}</div>
+          <div class="dup-time">${tag} • ${t.source} • ${fmtTs(t.timestamp)}</div>
+        </div>
+        <div class="dup-amt ${cls}">${sign}₹${t.amount_inr.toLocaleString('en-IN')}</div>
+      </div>`;
+    }
+    document.getElementById('homeRecentList').innerHTML = html || '<div class="muted">No transactions synced yet.</div>';
   }
   async function testPredict() {
     const out = document.getElementById('predResult');
@@ -1027,7 +1131,11 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     });
     const d = await res.json();
     if (!res.ok) { out.innerHTML = markup`<span class="bad">${d.detail}</span>`; return; }
-    out.innerHTML = markup`<span class="pill">Predicted: ${d.predicted_bucket.toUpperCase()} (${d.confidence_pct}%)</span>`;
+    const probs = Object.entries(d.probabilities || {})
+      .sort((a, b) => b[1] - a[1])
+      .map(([k, v]) => `${k.toUpperCase()} ${v}%`)
+      .join(' • ');
+    out.innerHTML = markup`<span class="pill">Predicted: ${d.predicted_bucket.toUpperCase()} (${d.confidence_pct}%)</span><div style="margin-top:8px;font-size:12.5px;color:#CCFBF1;">${probs}</div>`;
   }
   async function runGoal() {
     const res = await fetch('/api/forecast/goal', {
@@ -1092,16 +1200,21 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       document.getElementById('monSyncMeta').innerHTML = markup`<span class="bad">${d.detail || 'Monitor error'}</span>`;
       return;
     }
-    document.getElementById('monSyncMeta').innerHTML = markup`Last synced from phone: <b>${fmtTs(d.last_synced_at)}</b> • <span class="muted">${d.audit.stale_note}</span>`;
+    document.getElementById('monSyncMeta').innerHTML = markup`Last synced: <b>${fmtTs(d.last_synced_at)}</b> • <span class="muted">${d.audit.stale_note}</span>`;
     const h = d.capture_health;
+    const parsePct = h.parse_success_pct !== null ? `${h.parse_success_pct}% (${h.parsed_count}/${h.parsed_count + h.unreadable_count})` : 'N/A (0/0)';
     document.getElementById('monHealth').innerHTML = markup`
-      <div class="row">
-        <div class="col"><span class="pill">SMS Perm: ${h.sms_permission_granted ? 'ON' : 'OFF/Unknown'}</span></div>
-        <div class="col"><span class="pill">Notif Listener: ${h.notif_listener_enabled ? 'ON' : 'OFF/Unknown'}</span></div>
-        <div class="col"><span class="pill">Parser Success: ${h.parse_success_pct !== null ? h.parse_success_pct + '%' : 'N/A'} (${h.parsed_count}/${h.parsed_count + h.unreadable_count})</span></div>
+      <div class="stat-grid">
+        <div class="stat-box"><div class="stat-lbl">SMS Permission</div><div class="stat-val">${h.sms_permission_granted ? 'Enabled' : 'OFF / Unknown'}</div></div>
+        <div class="stat-box"><div class="stat-lbl">Notification Listener</div><div class="stat-val">${h.notif_listener_enabled ? 'Enabled' : 'OFF / Unknown'}</div></div>
+        <div class="stat-box"><div class="stat-lbl">Parser Success</div><div class="stat-val">${parsePct}</div></div>
       </div>
-      <div class="muted" style="margin-top:8px;">Listener bound: ${fmtTs(h.last_listener_bound_at)} • Last SMS parsed: ${fmtTs(h.last_sms_parsed_at)} • Last UPI notif: ${fmtTs(h.last_upi_parsed_at)}</div>
-      <div class="muted" style="margin-top:4px;">${h.hint_note}</div>`;
+      <div class="stat-grid" style="margin-top:10px;">
+        <div class="stat-box"><div class="stat-lbl">Listener Bound</div><div class="dup-time" style="font-size:12.5px;color:var(--ink);margin-top:4px;">${fmtTs(h.last_listener_bound_at)}</div></div>
+        <div class="stat-box"><div class="stat-lbl">Last SMS Parsed</div><div class="dup-time" style="font-size:12.5px;color:var(--ink);margin-top:4px;">${fmtTs(h.last_sms_parsed_at)}</div></div>
+        <div class="stat-box"><div class="stat-lbl">Last UPI Notification</div><div class="dup-time" style="font-size:12.5px;color:var(--ink);margin-top:4px;">${fmtTs(h.last_upi_parsed_at)}</div></div>
+      </div>
+      <div class="muted" style="margin-top:10px;">${h.hint_note}</div>`;
 
     let uHtml = markup`<table><thead><tr><th>Feature</th><th>7 Days</th><th>14 Days</th><th>30 Days</th><th>Status</th></tr></thead><tbody>`;
     for (const f of d.feature_usage) {
@@ -1109,7 +1222,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     }
     uHtml += markup`</tbody></table>`;
     const da = d.data_activity;
-    uHtml += markup`<div class="muted" style="margin-top:8px;">Data activity → Sources: ${JSON.stringify(da.transactions_by_source)} • Rules: ${da.payee_rules_count} • Bills: ${da.recurring_bills_count} • Friend Loans: ${da.friend_loans_count}</div>`;
+    uHtml += markup`<div class="muted" style="margin-top:10px;">Data activity → Sources: ${JSON.stringify(da.transactions_by_source)} • Rules: ${da.payee_rules_count} • Bills: ${da.recurring_bills_count} • Friend Loans: ${da.friend_loans_count}</div>`;
     document.getElementById('monUsage').innerHTML = uHtml;
 
     const au = d.audit;
@@ -1118,9 +1231,18 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       aHtml += markup`<tr><td>${a.name}</td><td>${a.is_cash ? 'Cash' : 'Bank'}</td><td><b>₹${a.balance_inr.toLocaleString('en-IN')}</b></td></tr>`;
     }
     aHtml += markup`</tbody></table>`;
-    aHtml += markup`<div style="margin-top:8px;">Untagged debits: <b>${au.untagged_debits}</b> • Possible duplicates (≤5m): <b>${au.possible_duplicates.length}</b></div>`;
+    aHtml += markup`<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+      <span class="pill">Untagged debits: ${au.untagged_debits}</span>
+      <span class="pill">Possible duplicates (≤5m): ${au.possible_duplicates.length}</span>
+    </div>`;
     for (const dup of au.possible_duplicates) {
-      aHtml += markup`<div class="muted">• ${dup.payee} ₹${dup.amount_inr} (${fmtTs(dup.timestamp)})</div>`;
+      aHtml += markup`<div class="dup-item">
+        <div>
+          <div class="dup-name">${dup.payee}</div>
+          <div class="dup-time">${fmtTs(dup.timestamp)}</div>
+        </div>
+        <div class="dup-amt">₹${dup.amount_inr.toLocaleString('en-IN')}</div>
+      </div>`;
     }
     document.getElementById('monAudit').innerHTML = aHtml;
   }
