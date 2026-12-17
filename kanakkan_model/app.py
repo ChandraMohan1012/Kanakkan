@@ -601,6 +601,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       .split { grid-template-columns: 1fr; }
       .login-card { flex-direction: column; }
       .login-left, .login-right { width: 100%; padding: 28px 24px; border-radius: 0; }
+      .login-wave { display: none; }
     }
     .login-wrap {
       width: 100%; margin: 0; min-height: 100vh;
@@ -608,15 +609,19 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       overflow: hidden; display: flex;
     }
     .login-left {
-      flex: 1.05; background: #F6F8F7; padding: 34px 36px;
+      flex: 1.08; background: #F6F8F7; padding: 36px 44px;
       display: flex; flex-direction: column; justify-content: space-between;
       position: relative;
     }
+    .login-wave {
+      position: absolute; top: 0; right: -1px; width: 110px; height: 100%;
+      pointer-events: none; z-index: 2;
+    }
     .login-right {
       flex: 1; background: linear-gradient(160deg, var(--teal-deep) 0%, var(--teal-dark) 100%);
-      color: #fff; padding: 44px 40px;
+      color: #fff; padding: 48px 56px;
       display: flex; flex-direction: column; justify-content: center;
-      border-radius: 42px 0 0 42px;
+      border-radius: 0;
     }
     .login-right label { color: #CCFBF1; margin-top: 12px; }
     .login-right input {
@@ -657,6 +662,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       <div class="muted" style="max-width:280px;margin:6px auto 0;">100% real Supabase data • Encrypted per-user ML classifier &amp; Goal forecaster.</div>
     </div>
     <div class="muted">Zero raw SMS uploaded • Row-Level Security</div>
+    <svg class="login-wave" viewBox="0 0 110 600" preserveAspectRatio="none" aria-hidden="true">
+      <path d="M18,0 C75,140 -10,250 48,380 C88,470 55,545 85,600 L110,600 L110,0 Z" fill="#0B4F4A"/>
+    </svg>
   </div>
   <div class="login-right">
     <h2 style="font-size:28px;margin-bottom:6px;">Login</h2>
