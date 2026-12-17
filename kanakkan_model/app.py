@@ -511,29 +511,35 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     }
     .user-email { font-size: 12px; font-weight: 600; color: #E2F4F1; word-break: break-all; }
     .user-bal { font-size: 18px; font-weight: 800; font-family: 'Plus Jakarta Sans', sans-serif; margin-top: 4px; color: #fff; }
-    .nav { display: flex; flex-direction: column; gap: 6px; }
-    .nav-btn {
-      position: relative;
-      display: flex; align-items: center; gap: 10px;
-      padding: 12px 16px; border-radius: 26px 0 0 26px;
-      cursor: pointer; font-weight: 600; font-size: 13.5px;
-      color: rgba(255,255,255,0.78); transition: color .18s ease, background .18s ease;
+    .nav { position: relative; display: flex; flex-direction: column; gap: 6px; }
+    .nav-indicator {
+      position: absolute; left: 0; right: 0; top: 0; height: 43px;
+      background: var(--canvas); border-radius: 26px 0 0 26px;
+      transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+      pointer-events: none; z-index: 0;
     }
-    .nav-btn:hover { color: #fff; background: rgba(255,255,255,0.08); }
-    .nav-btn.active { background: var(--canvas); color: var(--teal-deep); font-weight: 700; }
-    .nav-btn.active::before,
-    .nav-btn.active::after {
+    .nav-indicator::before,
+    .nav-indicator::after {
       content: ""; position: absolute; right: 0; width: 22px; height: 22px;
       pointer-events: none; background: transparent;
     }
-    .nav-btn.active::before {
+    .nav-indicator::before {
       top: -22px; border-bottom-right-radius: 22px;
       box-shadow: 8px 8px 0 8px var(--canvas);
     }
-    .nav-btn.active::after {
+    .nav-indicator::after {
       bottom: -22px; border-top-right-radius: 22px;
       box-shadow: 8px -8px 0 8px var(--canvas);
     }
+    .nav-btn {
+      position: relative; z-index: 1; height: 43px;
+      display: flex; align-items: center; gap: 10px;
+      padding: 0 16px; border-radius: 26px 0 0 26px;
+      cursor: pointer; font-weight: 600; font-size: 13.5px;
+      color: rgba(255,255,255,0.78); transition: color .2s ease;
+    }
+    .nav-btn:hover { color: #fff; }
+    .nav-btn.active { color: var(--teal-deep); font-weight: 700; }
     .side-foot { padding-right: 18px; font-size: 11.5px; color: rgba(255,255,255,0.72); }
     .main { flex: 1; padding: 22px 24px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
     .pill-bar {
@@ -596,8 +602,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       .shell { flex-direction: column; border-radius: 0; }
       .sidebar { width: 100%; padding: 14px 16px; }
       .nav { flex-direction: row; flex-wrap: wrap; gap: 6px; }
-      .nav-btn { border-radius: 18px; padding: 8px 12px; }
-      .nav-btn.active::before, .nav-btn.active::after { display: none; }
+      .nav-indicator { display: none; }
+      .nav-btn { border-radius: 18px; padding: 8px 12px; height: auto; }
+      .nav-btn.active { background: var(--canvas); }
       .split { grid-template-columns: 1fr; }
       .login-card { flex-direction: column; }
       .login-left, .login-right { width: 100%; padding: 28px 24px; }
@@ -703,6 +710,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         <div id="sideGoal" style="font-size:11px;color:#CCFBF1;margin-top:2px;">Goal: ₹—</div>
       </div>
       <nav class="nav">
+        <div id="navIndicator" class="nav-indicator"></div>
         <div id="tabBtn1" class="nav-btn active" onclick="switchTab(1)">ML Scorecard</div>
         <div id="tabBtn2" class="nav-btn" onclick="switchTab(2); switchCfoMode(1);">Buy a Goal</div>
         <div id="tabBtn4" class="nav-btn" onclick="switchTab(2); switchCfoMode(2);">Grow Wealth</div>
@@ -857,6 +865,11 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     document.getElementById('appShell').classList.add('hidden');
     document.getElementById('loginScreen').classList.remove('hidden');
   }
+  function moveNavIndicator() {
+    const active = document.querySelector('.nav-btn.active');
+    const ind = document.getElementById('navIndicator');
+    if (active && ind) ind.style.transform = `translateY(${active.offsetTop}px)`;
+  }
   function switchTab(n) {
     document.getElementById('tab1').classList.toggle('hidden', n !== 1);
     document.getElementById('tab2').classList.toggle('hidden', n !== 2);
@@ -865,6 +878,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     document.getElementById('tabBtn2').classList.toggle('active', n === 2 && !document.getElementById('cfoGoal').classList.contains('hidden'));
     document.getElementById('tabBtn4').classList.toggle('active', n === 2 && !document.getElementById('cfoWealth').classList.contains('hidden'));
     document.getElementById('tabBtn3').classList.toggle('active', n === 3);
+    moveNavIndicator();
   }
   function switchCfoMode(n) {
     document.getElementById('cfoGoal').classList.toggle('hidden', n !== 1);
@@ -874,6 +888,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     if (!document.getElementById('tab2').classList.contains('hidden')) {
       document.getElementById('tabBtn2').classList.toggle('active', n === 1);
       document.getElementById('tabBtn4').classList.toggle('active', n === 2);
+      moveNavIndicator();
     }
   }
   // Only interpolate text or quoted class names. Keep all markup static.
