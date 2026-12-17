@@ -1,5 +1,6 @@
 import '../core/utils/string_utils.dart';
 import '../../data/local/app_database.dart';
+import 'safe_day.dart';
 
 enum SavingsHealth { onTrack, tight, deficit }
 
@@ -81,6 +82,10 @@ class CycleAnalytics {
 
     for (final txn in transactions) {
       if (txn.isDeleted || txn.bucket == 'friend') continue;
+      if (txn.payee == 'Own transfer' &&
+          (txn.note ?? '').startsWith('own-transfer:')) {
+        continue;
+      }
       final transactionDate = txn.timestamp.toLocal();
       final inCycle =
           !transactionDate.isBefore(cycleStart) &&
@@ -137,14 +142,15 @@ class CycleAnalytics {
       health = SavingsHealth.onTrack;
     }
 
-    final rawDaysLeft = cycleEnd.difference(today).inDays;
-    final daysLeft = rawDaysLeft < 1 ? 1 : rawDaysLeft;
-
-    final spendableAfterGoalAndBills =
-        effectivePool - upcomingBills - cycle.savingsGoalPaise;
-    final dailySafe = spendableAfterGoalAndBills > 0
-        ? spendableAfterGoalAndBills ~/ daysLeft
-        : 0;
+    final daysLeft = daysIncludingEnd(today, cycleEnd);
+    final dailySafe = today.isBefore(cycleStart)
+        ? 0
+        : safeDayPaise(
+            pool: effectivePool,
+            bills: upcomingBills,
+            goal: cycle.savingsGoalPaise,
+            days: daysLeft,
+          );
 
     return CycleSummary(
       cycle: cycle,
@@ -169,6 +175,10 @@ class CycleAnalytics {
     final groups = <List<Transaction>>[];
     for (final txn in transactions) {
       if (txn.isDeleted || txn.type != 'debit' || txn.bucket == 'friend') {
+        continue;
+      }
+      if (txn.payee == 'Own transfer' &&
+          (txn.note ?? '').startsWith('own-transfer:')) {
         continue;
       }
       final trimmed = txn.payee.trim();

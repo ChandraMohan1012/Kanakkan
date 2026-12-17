@@ -286,6 +286,58 @@ class LedgerDao {
     });
   }
 
+  Future<void> moveOwnMoney(String from, String to, int amount) async {
+    if (from == to || amount <= 0) throw ArgumentError('Invalid transfer');
+    await db.transaction(() async {
+      final rows = await (db.select(db.accounts)
+            ..where(
+              (a) =>
+                  a.id.isIn([from, to]) &
+                  a.isActive.equals(true) &
+                  a.isDeleted.equals(false),
+            ))
+          .get();
+      if (rows.length != 2) throw StateError('Account unavailable');
+      final link = 'own-transfer:${_uuid.v4()}';
+      final at = DateTime.now();
+      for (final out in [true, false]) {
+        await addTransaction(
+          accountId: out ? from : to,
+          type: out ? 'debit' : 'credit',
+          amountPaise: amount,
+          payee: 'Own transfer',
+          note: link,
+          timestamp: at,
+        );
+      }
+    });
+  }
+
+  Future<void> undoOwnMove(String link) async {
+    if (!link.startsWith('own-transfer:')) throw ArgumentError('Invalid link');
+    await db.transaction(() async {
+      final rows = await (db.select(db.transactions)
+            ..where(
+              (t) =>
+                  t.note.equals(link) &
+                  t.payee.equals('Own transfer') &
+                  t.isDeleted.equals(false),
+            ))
+          .get();
+      if (rows.isEmpty) return;
+      if (rows.length != 2 ||
+          rows.first.accountId == rows.last.accountId ||
+          rows.first.amountPaise != rows.last.amountPaise ||
+          !rows.any((t) => t.type == 'debit') ||
+          !rows.any((t) => t.type == 'credit')) {
+        throw StateError('Incomplete transfer. Reconcile first.');
+      }
+      for (final row in rows) {
+        await softDeleteTransaction(row.id);
+      }
+    });
+  }
+
   Future<void> addTransaction({
     required String accountId,
     required String type,

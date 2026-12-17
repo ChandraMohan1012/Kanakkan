@@ -48,6 +48,7 @@ class _AppShellState extends ConsumerState<AppShell>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      ref.invalidate(cycleSummaryProvider);
       _initSmsBridge();
       _triggerAutoSync();
       _checkQuickSpendLaunch();
