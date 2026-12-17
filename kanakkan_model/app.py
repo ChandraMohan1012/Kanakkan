@@ -584,11 +584,79 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       .nav { flex-direction: row; flex-wrap: wrap; gap: 6px; }
       .nav-btn { border-radius: 18px; padding: 8px 12px; }
       .split { grid-template-columns: 1fr; }
+      .login-card { flex-direction: column; }
+      .login-left, .login-right { width: 100%; padding: 28px 24px; }
     }
+    .login-wrap {
+      max-width: 920px; margin: 28px auto;
+      background: var(--surface); border-radius: 28px;
+      box-shadow: 0 24px 60px rgba(15, 20, 19, 0.16);
+      overflow: hidden; display: flex; min-height: 540px;
+    }
+    .login-left {
+      flex: 1.05; background: #F6F8F7; padding: 34px 36px;
+      display: flex; flex-direction: column; justify-content: space-between;
+      position: relative;
+    }
+    .login-right {
+      flex: 1; background: linear-gradient(160deg, var(--teal-deep) 0%, var(--teal-dark) 100%);
+      color: #fff; padding: 44px 40px;
+      display: flex; flex-direction: column; justify-content: center;
+      border-radius: 42px 0 0 42px;
+    }
+    .login-right label { color: #CCFBF1; margin-top: 12px; }
+    .login-right input {
+      background: rgba(15, 20, 19, 0.35); border: 1px solid rgba(255,255,255,0.16);
+      color: #fff; border-radius: 20px; padding: 12px 16px;
+    }
+    .login-right input::placeholder { color: rgba(255,255,255,0.45); }
+    .login-right input:focus { border-color: var(--mint); background: rgba(15, 20, 19, 0.5); }
+    .login-btn {
+      margin-top: 20px; width: 100%; padding: 13px; border-radius: 24px;
+      background: #4FB3A9; color: #083B37; font-weight: 800; font-size: 14.5px;
+    }
+    .login-btn:hover { background: var(--mint); }
   </style>
 </head>
 <body>
-<div class="shell">
+<div id="loginScreen" class="login-wrap login-card">
+  <div class="login-left">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <div class="logo" style="width:38px;height:38px;font-size:18px;">K</div>
+      <div>
+        <div style="font-family:'Plus Jakarta Sans',sans-serif;font-weight:800;font-size:16px;color:var(--ink);">kanakkan</div>
+        <div style="font-size:11px;color:var(--muted);">Personal CFO &amp; ML Lab</div>
+      </div>
+    </div>
+    <div style="text-align:center;padding:18px 0;">
+      <svg viewBox="0 0 260 190" width="240" height="175" aria-hidden="true">
+        <path d="M35,125 C15,75 55,22 128,25 C205,28 242,72 225,125 C208,175 55,175 35,125 Z" fill="#DCEEEB"/>
+        <rect x="65" y="102" width="26" height="46" rx="8" fill="#0F766E"/>
+        <rect x="104" y="76" width="26" height="72" rx="8" fill="#0B4F4A"/>
+        <rect x="143" y="52" width="26" height="96" rx="8" fill="#D49B35"/>
+        <path d="M68,90 L115,62 L156,42 L192,28" fill="none" stroke="#083B37" stroke-width="4" stroke-linecap="round"/>
+        <circle cx="192" cy="28" r="7" fill="#D49B35"/>
+        <circle cx="195" cy="128" r="22" fill="#0F766E"/>
+        <text x="195" y="135" text-anchor="middle" fill="#fff" font-size="22" font-weight="800" font-family="Plus Jakarta Sans,sans-serif">₹</text>
+      </svg>
+      <h3 style="color:var(--ink);margin-top:4px;">Smart Money Clarity</h3>
+      <div class="muted" style="max-width:280px;margin:6px auto 0;">100% real Supabase data • Encrypted per-user ML classifier &amp; Goal forecaster.</div>
+    </div>
+    <div class="muted">Zero raw SMS uploaded • Row-Level Security</div>
+  </div>
+  <div class="login-right">
+    <h2 style="font-size:28px;margin-bottom:6px;">Login</h2>
+    <div style="font-size:12.5px;color:rgba(255,255,255,0.75);margin-bottom:14px;">Sign in with your Kanakkan Supabase account</div>
+    <label>Supabase Email</label>
+    <input id="email" type="email" placeholder="your@email.com" />
+    <label>Password</label>
+    <input id="password" type="password" placeholder="••••••••" onkeydown="if(event.key==='Enter')syncAndTrain()" />
+    <button class="login-btn" onclick="syncAndTrain()">Login &amp; Sync</button>
+    <div id="loginStatus" style="margin-top:12px;font-size:12.5px;color:#CCFBF1;min-height:18px;"></div>
+  </div>
+</div>
+
+<div id="appShell" class="shell hidden">
   <aside class="sidebar">
     <div>
       <div class="brand">
@@ -611,27 +679,15 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       </nav>
     </div>
     <div class="side-foot">
-      <div id="syncStatus">Sign in to sync real Supabase data.</div>
-      <button class="ghost" style="margin-top:8px;width:100%;" onclick="toggleAuthBox()">Account / Re-Sync</button>
+      <div id="syncStatus">Ready</div>
+      <div style="display:flex;gap:6px;margin-top:8px;">
+        <button class="ghost" style="flex:1;" onclick="syncAndTrain()">↻ Re-Sync</button>
+        <button class="ghost" style="flex:1;" onclick="signOutUi()">Sign Out</button>
+      </div>
     </div>
   </aside>
 
   <main class="main">
-    <div id="authCard" class="pill-bar">
-      <div class="row">
-        <div class="col">
-          <label>Supabase Email</label>
-          <input id="email" type="email" placeholder="your@email.com" />
-        </div>
-        <div class="col">
-          <label>Password</label>
-          <input id="password" type="password" placeholder="••••••" />
-        </div>
-        <div>
-          <button class="teal" onclick="syncAndTrain()">Sync & Train Real Data</button>
-        </div>
-      </div>
-    </div>
 
     <div id="tab1">
       <div class="pill-bar" style="margin-bottom:16px;">
@@ -762,8 +818,13 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     const password = document.getElementById('password').value;
     return (email && password) ? { email, password } : {};
   }
-  function toggleAuthBox() {
-    document.getElementById('authCard').classList.toggle('hidden');
+  function signOutUi() {
+    session = null;
+    pendingAuth = null;
+    document.getElementById('password').value = '';
+    document.getElementById('loginStatus').textContent = '';
+    document.getElementById('appShell').classList.add('hidden');
+    document.getElementById('loginScreen').classList.remove('hidden');
   }
   function switchTab(n) {
     document.getElementById('tab1').classList.toggle('hidden', n !== 1);
@@ -872,7 +933,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   }
   async function syncAndTrain() {
     const st = document.getElementById('syncStatus');
+    const lst = document.getElementById('loginStatus');
     st.textContent = 'Signing in & training on real data...';
+    lst.textContent = 'Signing in & training on real data...';
     try {
       if (pendingAuth) await pendingAuth;
       if (creds().email || (session && document.getElementById('email').value.trim().toLowerCase() !== session.email && !hasEnv)) session = null;
@@ -890,7 +953,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         document.getElementById('sideBal').textContent = '₹' + sn.total_balance_inr.toLocaleString('en-IN');
         document.getElementById('sideGoal').textContent = `Goal: ₹${sn.savings_goal_inr} • ${sn.transactions_count} txns`;
         st.textContent = `Synced ${sn.transactions_count} real transactions`;
-        document.getElementById('authCard').classList.add('hidden');
+        document.getElementById('loginScreen').classList.add('hidden');
+        document.getElementById('appShell').classList.remove('hidden');
         if (sn.savings_goal_inr > 0) {
           document.getElementById('gMonthly').value = sn.savings_goal_inr;
           document.getElementById('wMonthly').value = sn.savings_goal_inr;
@@ -901,6 +965,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       loadMonitor();
     } catch (e) {
       st.textContent = 'Error: ' + e.message;
+      lst.textContent = 'Error: ' + e.message;
     }
   }
   async function testPredict() {
