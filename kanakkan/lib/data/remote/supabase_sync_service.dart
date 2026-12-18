@@ -235,7 +235,7 @@ class SupabaseSyncService {
             'updated_at': a.updatedAt.toUtc().toIso8601String(),
             'is_deleted': a.isDeleted,
           },
-      ]);
+      ], onConflict: 'user_id,id');
     }
 
     if (bundle.cycles.isNotEmpty) {
@@ -252,7 +252,23 @@ class SupabaseSyncService {
             'updated_at': c.updatedAt.toUtc().toIso8601String(),
             'is_deleted': c.isDeleted,
           },
-      ]);
+      ], onConflict: 'user_id,id');
+    }
+
+    if (bundle.categories.isNotEmpty) {
+      await client.from('categories').upsert([
+        for (final c in bundle.categories)
+          {
+            'id': c.id,
+            'user_id': userId,
+            'name': c.name,
+            'bucket': c.bucket,
+            'icon_name': c.iconName,
+            'is_system': c.isSystem,
+            'updated_at': c.updatedAt.toUtc().toIso8601String(),
+            'is_deleted': c.isDeleted,
+          },
+      ], onConflict: 'user_id,id');
     }
 
     if (bundle.rules.isNotEmpty) {
@@ -268,7 +284,7 @@ class SupabaseSyncService {
             'updated_at': r.updatedAt.toUtc().toIso8601String(),
             'is_deleted': r.isDeleted,
           },
-      ]);
+      ], onConflict: 'user_id,id');
     }
 
     if (bundle.transactions.isNotEmpty) {
@@ -291,7 +307,7 @@ class SupabaseSyncService {
             'updated_at': t.updatedAt.toUtc().toIso8601String(),
             'is_deleted': t.isDeleted,
           },
-      ]);
+      ], onConflict: 'user_id,id');
     }
 
     if (bundle.bills.isNotEmpty) {
@@ -308,7 +324,7 @@ class SupabaseSyncService {
             'updated_at': b.updatedAt.toUtc().toIso8601String(),
             'is_deleted': b.isDeleted,
           },
-      ]);
+      ], onConflict: 'user_id,id');
     }
 
     if (bundle.friendLoans.isNotEmpty) {
@@ -328,24 +344,10 @@ class SupabaseSyncService {
             'updated_at': f.updatedAt.toUtc().toIso8601String(),
             'is_deleted': f.isDeleted,
           },
-      ]);
+      ], onConflict: 'user_id,id');
     }
 
-    if (bundle.categories.isNotEmpty) {
-      await client.from('categories').upsert([
-        for (final c in bundle.categories)
-          {
-            'id': c.id,
-            'user_id': userId,
-            'name': c.name,
-            'bucket': c.bucket,
-            'icon_name': c.iconName,
-            'is_system': c.isSystem,
-            'updated_at': c.updatedAt.toUtc().toIso8601String(),
-            'is_deleted': c.isDeleted,
-          },
-      ]);
-    }
+
   }
 
   Future<int> _pull(SupabaseClient client, String userId) async {
@@ -571,7 +573,7 @@ class SupabaseSyncService {
                       u.delta,
               'updated_at': nowUtc,
             },
-        ]);
+        ], onConflict: 'user_id,id');
       } catch (_) {
         await FeatureUsageTracker.instance.restorePendingAsync(pendingUsage);
       }
