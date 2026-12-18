@@ -7,11 +7,14 @@ an 80/20 held-out test split (>=30 samples).
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+import os
+from pathlib import Path
 import threading
 from datetime import datetime
 from typing import Any
 
-from model_store import publish
+from model_store import ROOT, publish
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, classification_report
@@ -31,6 +34,32 @@ def _get_user_lock(user_id: str) -> threading.Lock:
             lock = threading.Lock()
             _USER_LOCKS[user_id] = lock
         return lock
+
+
+@contextmanager
+def _user_process_lock(user_id: str):
+    lock_dir = Path(ROOT) / "locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    safe_id = "".join(c if c.isalnum() or c in "-_" else "_" for c in user_id)[:128]
+    lock_path = lock_dir / f"{safe_id}.lock"
+    with open(lock_path, "a+", encoding="utf-8") as fh:
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UNLCK)
 
 
 def build_feature_text(
@@ -101,7 +130,7 @@ def train_and_verify(
     snapshot: RealUserSnapshot = fetch_real_user_snapshot(
         email=email, password=password, bearer_token=bearer_token
     )
-    with _get_user_lock(snapshot.user_id):
+    with _get_user_lock(snapshot.user_id), _user_process_lock(snapshot.user_id):
         return _train_for_snapshot(snapshot)
 
 
@@ -163,7 +192,22 @@ def _train_for_snapshot(snapshot: RealUserSnapshot) -> dict[str, Any]:
     eval_method: str
 
     class_counts = {c: y.count(c) for c in unique_classes}
-    can_stratify = len(tagged_debits) >= 30 and min(class_counts.values()) >= 2
+    test_count = max(1, int(round(len(tagged_debits) * 0.2)))
+    train_count = len(tagged_debits) - test_count
+    can_stratify = (
+        len(tagged_debits) >= 30
+        and min(class_counts.values()) >= 2
+        and test_count >= len(unique_classes)
+        and train_count >= len(unique_classes)
+    )
+    limitations: list[str] = []
+    singleton_classes = [c for c, cnt in class_counts.items() if cnt < 2]
+    if singleton_classes:
+        limitations.append(
+            f"Singleton classes ({', '.join(singleton_classes)}) cannot be evaluated in held-out folds."
+        )
+    if len(tagged_debits) < 30:
+        limitations.append("Small dataset (<30 tagged debits); metrics may vary with new transactions.")
 
     if not can_stratify:
         eval_method = "Leave-One-Out Cross-Validation (100% Real Data)"
@@ -180,7 +224,7 @@ def _train_for_snapshot(snapshot: RealUserSnapshot) -> dict[str, Any]:
 
             if len(set(y_tr)) < 2:
                 pred = y_tr[0]
-                conf = 1.0
+                conf = 0.0
             else:
                 pipe = _make_pipeline()
                 pipe.fit(X_tr, y_tr)
@@ -246,6 +290,8 @@ def _train_for_snapshot(snapshot: RealUserSnapshot) -> dict[str, Any]:
         "total_real_transactions": len(snapshot.transactions),
         "tagged_debits_count": len(tagged_debits),
         "classes": unique_classes,
+        "class_counts": class_counts,
+        "limitations": limitations,
         "accuracy_pct": round(acc * 100, 1),
         "macro_f1_pct": round(macro_f1 * 100, 1),
         "matched_count": sum(1 for r in verification_rows if r["match"]),

@@ -18,13 +18,11 @@ class DedupeEngine {
       return _sha256('ref:$type:${cleanRef.toLowerCase()}');
     }
 
-    final minuteBucket =
-        '${timestamp.year}-${timestamp.month.toString().padLeft(2, '0')}-${timestamp.day.toString().padLeft(2, '0')}T'
-        '${timestamp.hour.toString().padLeft(2, '0')}:${timestamp.minute.toString().padLeft(2, '0')}';
+    final eventMs = timestamp.millisecondsSinceEpoch;
     final cleanPayee = payee.trim().toLowerCase();
-    final cleanLast4 = last4.trim();
-
-    return _sha256('fb:$type|$amountPaise|$cleanLast4|$minuteBucket|$cleanPayee');
+    return _sha256(
+      'fb2:$type|$amountPaise|${last4.trim()}|$eventMs|$cleanPayee',
+    );
   }
 
   static String _sha256(String input) {

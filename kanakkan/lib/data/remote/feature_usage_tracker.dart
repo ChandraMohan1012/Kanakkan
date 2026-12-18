@@ -3,25 +3,44 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
-/// Privacy-safe daily feature usage accumulator with local file persistence.
-/// Uses the phone's local calendar date (YYYY-MM-DD) so midnight usage
-/// never shifts across UTC day boundaries, and persists pending deltas
-/// across app restarts until synced to Supabase.
+/// Privacy-safe daily feature usage accumulator with atomic, user-scoped
+/// local file persistence (Task 6).
 class FeatureUsageTracker {
-  FeatureUsageTracker._();
+  FeatureUsageTracker._() : _dirProvider = null;
 
   static final FeatureUsageTracker instance = FeatureUsageTracker._();
 
+  /// Test-only isolated instance constructor.
+  FeatureUsageTracker.forTest({
+    required this._dirProvider,
+  });
+
+  final Future<Directory?> Function()? _dirProvider;
   final Map<String, int> _pending = {};
   bool _loadedFromDisk = false;
+  String? _activeUserId;
+  Future<void> _ioChain = Future<void>.value();
+
+  void setActiveUser(String? userId) {
+    _activeUserId = userId;
+  }
 
   Future<File?> _storageFile() async {
     try {
-      final dir = await getApplicationDocumentsDirectory();
+      final dir = _dirProvider != null
+          ? await _dirProvider()
+          : await getApplicationDocumentsDirectory();
+      if (dir == null) return null;
       return File('${dir.path}/feature_usage_pending.json');
     } catch (_) {
       return null;
     }
+  }
+
+  Future<T> _serialized<T>(Future<T> Function() action) {
+    final completer = _ioChain.then((_) => action());
+    _ioChain = completer.then((_) {}, onError: (_) {});
+    return completer;
   }
 
   Future<void> _ensureLoaded() async {
@@ -35,7 +54,7 @@ class FeatureUsageTracker {
       final decoded = jsonDecode(raw) as Map<String, dynamic>;
       for (final entry in decoded.entries) {
         final count = (entry.value as num?)?.toInt() ?? 0;
-        if (count > 0) {
+        if (count > 0 && entry.key.split('|').length == 3) {
           _pending[entry.key] = (_pending[entry.key] ?? 0) + count;
         }
       }
@@ -51,46 +70,80 @@ class FeatureUsageTracker {
       if (_pending.isEmpty) {
         if (await file.exists()) await file.delete();
       } else {
-        await file.writeAsString(jsonEncode(_pending), flush: true);
+        final tmp = File('${file.path}.tmp');
+        await tmp.writeAsString(jsonEncode(_pending), flush: true);
+        await tmp.rename(file.path);
       }
     } catch (_) {
       // Ignore disk write errors in headless/test environments.
     }
   }
 
-  void record(String featureName, {DateTime? nowOverride}) {
+  /// Records a feature tap scoped to [userId] (or current active user).
+  /// Never attaches taps when no user is signed in.
+  Future<void> record(
+    String featureName, {
+    DateTime? nowOverride,
+    String? userId,
+  }) {
+    final uid = userId ?? _activeUserId;
+    if (uid == null || uid.isEmpty) return Future<void>.value();
     final now = nowOverride ?? DateTime.now();
     final localDate =
         '${now.year.toString().padLeft(4, '0')}-'
         '${now.month.toString().padLeft(2, '0')}-'
         '${now.day.toString().padLeft(2, '0')}';
-    final key = '$localDate|$featureName';
-    _pending[key] = (_pending[key] ?? 0) + 1;
-    _persistToDisk();
+    final key = '$uid|$localDate|$featureName';
+    return _serialized(() async {
+      await _ensureLoaded();
+      _pending[key] = (_pending[key] ?? 0) + 1;
+      await _persistToDisk();
+    });
   }
 
-  /// Loads any persisted counts, drains all pending entries, and clears disk.
+  /// Loads any persisted counts, drains entries for [userId], and persists atomically.
   Future<List<({String localDate, String featureName, int delta})>>
-      drainPendingAsync() async {
-    await _ensureLoaded();
-    if (_pending.isEmpty) return const [];
-    final entries = _pending.entries.map((e) {
-      final parts = e.key.split('|');
-      return (localDate: parts[0], featureName: parts[1], delta: e.value);
-    }).toList();
-    _pending.clear();
-    await _persistToDisk();
-    return entries;
+  drainPendingAsync({String? userId}) {
+    final uid = userId ?? _activeUserId;
+    if (uid == null || uid.isEmpty) return Future.value(const []);
+    return _serialized(() async {
+      await _ensureLoaded();
+      final prefix = '$uid|';
+      final matchingKeys = _pending.keys
+          .where((k) => k.startsWith(prefix))
+          .toList();
+      if (matchingKeys.isEmpty) return const [];
+      final entries = <({String localDate, String featureName, int delta})>[];
+      for (final k in matchingKeys) {
+        final parts = k.split('|');
+        if (parts.length == 3) {
+          entries.add((
+            localDate: parts[1],
+            featureName: parts[2],
+            delta: _pending[k]!,
+          ));
+        }
+        _pending.remove(k);
+      }
+      await _persistToDisk();
+      return entries;
+    });
   }
 
   /// Restores entries to memory & disk if a network flush failed.
   Future<void> restorePendingAsync(
-    List<({String localDate, String featureName, int delta})> items,
-  ) async {
-    for (final item in items) {
-      final key = '${item.localDate}|${item.featureName}';
-      _pending[key] = (_pending[key] ?? 0) + item.delta;
-    }
-    await _persistToDisk();
+    List<({String localDate, String featureName, int delta})> items, {
+    String? userId,
+  }) {
+    final uid = userId ?? _activeUserId;
+    if (uid == null || uid.isEmpty || items.isEmpty) return Future<void>.value();
+    return _serialized(() async {
+      await _ensureLoaded();
+      for (final item in items) {
+        final key = '$uid|${item.localDate}|${item.featureName}';
+        _pending[key] = (_pending[key] ?? 0) + item.delta;
+      }
+      await _persistToDisk();
+    });
   }
 }
