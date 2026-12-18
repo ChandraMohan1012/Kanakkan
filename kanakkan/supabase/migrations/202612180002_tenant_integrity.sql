@@ -126,7 +126,7 @@ alter table public.transactions
   drop constraint if exists transactions_pos_amount,
   add constraint transactions_pos_amount check (amount_paise > 0),
   drop constraint if exists transactions_valid_bucket,
-  add constraint transactions_valid_bucket check (bucket is null or bucket in ('need', 'want', 'saving')),
+  add constraint transactions_valid_bucket check (bucket is null or bucket in ('need', 'want', 'saving', 'income')),
   drop constraint if exists transactions_valid_source,
   add constraint transactions_valid_source check (source in ('manual', 'sms', 'gpay', 'phonepe', 'paytm', 'upi_notif'));
 

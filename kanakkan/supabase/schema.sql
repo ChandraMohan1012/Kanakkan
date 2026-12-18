@@ -62,7 +62,7 @@ create table if not exists public.transactions (
   amount_paise bigint not null check (amount_paise > 0),
   payee text not null,
   category_id text,
-  bucket text check (bucket is null or bucket in ('need', 'want', 'saving')),
+  bucket text check (bucket is null or bucket in ('need', 'want', 'saving', 'income')),
   source text not null check (source in ('manual', 'sms', 'gpay', 'phonepe', 'paytm', 'upi_notif')),
   note text,
   upi_vpa text,

@@ -409,8 +409,13 @@ class LedgerDao {
     if (amountPaise <= 0) {
       throw ArgumentError.value(amountPaise, 'amountPaise', 'Amount must be positive');
     }
-    if (bucket != null && !const {'need', 'want', 'saving'}.contains(bucket)) {
-      throw ArgumentError.value(bucket, 'bucket', 'Must be need, want, or saving');
+    if (bucket != null &&
+        !const {'need', 'want', 'saving', 'income'}.contains(bucket)) {
+      throw ArgumentError.value(
+        bucket,
+        'bucket',
+        'Must be need, want, saving, or income',
+      );
     }
 
     await db.transaction(() async {
