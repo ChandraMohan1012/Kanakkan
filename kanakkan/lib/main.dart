@@ -4,6 +4,7 @@ import 'dart:io';
 import 'core/device_lock.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/date_symbol_data_local.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -18,6 +19,7 @@ import 'providers/theme_provider.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await initializeDateFormatting('en_IN');
   if (SupabaseSyncService.supabaseUrl.isNotEmpty &&
       SupabaseSyncService.supabaseAnonKey.isNotEmpty) {
     await Supabase.initialize(
