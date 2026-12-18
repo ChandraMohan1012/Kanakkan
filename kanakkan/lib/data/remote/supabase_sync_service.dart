@@ -208,18 +208,6 @@ class SupabaseSyncService {
     String userId,
     UnsyncedBundle bundle,
   ) async {
-    if (bundle.userSettings != null &&
-        bundle.userSettings!.onboardingCompleted) {
-      final s = bundle.userSettings!;
-      await client.from('user_settings').upsert({
-        'user_id': userId,
-        'user_name': s.userName,
-        'onboarding_completed': s.onboardingCompleted,
-        'default_upi_account_id': s.defaultUpiAccountId,
-        'updated_at': s.updatedAt.toUtc().toIso8601String(),
-      });
-    }
-
     // Push in FK-safe order (accounts & salary_cycles before transactions)
     if (bundle.accounts.isNotEmpty) {
       await client.from('accounts').upsert([
@@ -236,6 +224,18 @@ class SupabaseSyncService {
             'is_deleted': a.isDeleted,
           },
       ], onConflict: 'user_id,id');
+    }
+
+    if (bundle.userSettings != null &&
+        bundle.userSettings!.onboardingCompleted) {
+      final s = bundle.userSettings!;
+      await client.from('user_settings').upsert({
+        'user_id': userId,
+        'user_name': s.userName,
+        'onboarding_completed': s.onboardingCompleted,
+        'default_upi_account_id': s.defaultUpiAccountId,
+        'updated_at': s.updatedAt.toUtc().toIso8601String(),
+      });
     }
 
     if (bundle.cycles.isNotEmpty) {
