@@ -12,6 +12,16 @@ void main() {
   }
 
   group('UPI transaction accuracy', () {
+    test('previous title cannot override current sender', () {
+      ParsedUpiNotification? read(String body) => UpiNotificationParser.parse(
+        packageName: 'com.google.android.apps.nbu.paisa.user',
+        title: 'Arun Anna HR', text: body, timestamp: DateTime(2026,12,18));
+      expect(read('Arun Anna HR paid you ₹10')?.payee, 'Arun Anna HR');
+      expect(read('Retheesh paid you ₹20')?.payee, 'Retheesh');
+      expect(read('Received ₹20 from Retheesh via UPI')?.payee, 'Retheesh');
+      expect(read('Received ₹20')?.payee, 'Unknown Sender');
+      expect(read('Received ₹20 and ₹40'), isNull);
+    });
     test('Successful debit', () {
       final result = parse('Paid ₹500 to Ravi');
       expect(result, isNotNull);

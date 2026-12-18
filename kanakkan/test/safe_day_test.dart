@@ -12,12 +12,12 @@ void main() {
 
   test('paise, bills, goals and limits', () {
     int calc(int pool, int days, {int funded = 0}) => safeDayPaise(
-          pool: pool,
-          bills: 10000,
-          goal: 20000,
-          days: days,
-          funded: funded,
-        );
+      pool: pool,
+      bills: 10000,
+      goal: 20000,
+      days: days,
+      funded: funded,
+    );
     expect(calc(100000, 10), 7000);
     expect(calc(100000, 10, funded: 5000), 7500);
     expect(calc(100000, 10, funded: 30000), 9000);

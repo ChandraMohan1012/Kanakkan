@@ -35,17 +35,22 @@ class UnreadableSmsScreen extends ConsumerWidget {
               itemCount: items.length,
               itemBuilder: (context, index) {
                 final sms = items[index];
-                final isReview = sms.id.startsWith('review-') &&
+                final isReview =
+                    sms.id.startsWith('review-') &&
                     sms.sender.startsWith('REVIEW-');
                 final accounts =
                     ref.watch(accountsProvider).asData?.value ?? const [];
                 final parts = sms.body.split(' | ');
                 final revType = parts.isNotEmpty ? parts[0].trim() : 'debit';
                 final revPaise = parts.length > 1
-                    ? int.tryParse(parts[1].replaceAll(RegExp(r'[^0-9]'), '')) ??
-                        0
+                    ? int.tryParse(
+                            parts[1].replaceAll(RegExp(r'[^0-9]'), ''),
+                          ) ??
+                          0
                     : 0;
-                final revPayee = parts.length > 2 ? parts.sublist(2).join(' | ').trim() : 'Unknown';
+                final revPayee = parts.length > 2
+                    ? parts.sublist(2).join(' | ').trim()
+                    : 'Unknown';
                 return Card(
                   margin: const EdgeInsets.only(bottom: 12),
                   child: Padding(
@@ -58,7 +63,9 @@ class UnreadableSmsScreen extends ConsumerWidget {
                           children: [
                             Text(
                               isReview ? 'Possible duplicate' : sms.sender,
-                              style: const TextStyle(fontWeight: FontWeight.w700),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                             Text(
                               fmt.format(sms.receivedAt),
@@ -88,7 +95,9 @@ class UnreadableSmsScreen extends ConsumerWidget {
                                   );
                                 } else {
                                   dao.updateUnreadableSmsStatus(
-                                      sms.id, 'ignored');
+                                    sms.id,
+                                    'ignored',
+                                  );
                                 }
                               },
                               child: const Text('Dismiss'),
@@ -105,24 +114,25 @@ class UnreadableSmsScreen extends ConsumerWidget {
                                     builder: (ctx) => StatefulBuilder(
                                       builder: (ctx, setDlg) => AlertDialog(
                                         title: const Text('Record Payment?'),
-                                        content: DropdownButtonFormField<String>(
-                                          initialValue: selectedId,
-                                          decoration: const InputDecoration(
-                                            labelText: 'Account',
-                                          ),
-                                          items: [
-                                            for (final a in accounts)
-                                              DropdownMenuItem(
-                                                value: a.id,
-                                                child: Text(a.name),
+                                        content:
+                                            DropdownButtonFormField<String>(
+                                              initialValue: selectedId,
+                                              decoration: const InputDecoration(
+                                                labelText: 'Account',
                                               ),
-                                          ],
-                                          onChanged: (v) {
-                                            if (v != null) {
-                                              setDlg(() => selectedId = v);
-                                            }
-                                          },
-                                        ),
+                                              items: [
+                                                for (final a in accounts)
+                                                  DropdownMenuItem(
+                                                    value: a.id,
+                                                    child: Text(a.name),
+                                                  ),
+                                              ],
+                                              onChanged: (v) {
+                                                if (v != null) {
+                                                  setDlg(() => selectedId = v);
+                                                }
+                                              },
+                                            ),
                                         actions: [
                                           TextButton(
                                             onPressed: () =>
@@ -151,7 +161,9 @@ class UnreadableSmsScreen extends ConsumerWidget {
                                 } else {
                                   await AddTransactionSheet.show(context);
                                   await dao.updateUnreadableSmsStatus(
-                                      sms.id, 'resolved');
+                                    sms.id,
+                                    'resolved',
+                                  );
                                 }
                               },
                               child: Text(isReview ? 'Keep' : 'Log Manually'),

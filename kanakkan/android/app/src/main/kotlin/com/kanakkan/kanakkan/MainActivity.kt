@@ -15,9 +15,22 @@ import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterFragmentActivity() {
+    private var lockChannel: MethodChannel? = null
+    private val screenReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF) {
+                lockChannel?.invokeMethod("screenOff", null)
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         super.onCreate(savedInstanceState)
+        ContextCompat.registerReceiver(
+            this, screenReceiver, android.content.IntentFilter(Intent.ACTION_SCREEN_OFF),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
     }
     companion object {
         private const val METHOD_CHANNEL = "com.kanakkan/sms_methods"
@@ -36,6 +49,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        lockChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.kanakkan/screen_lock")
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL)
             .setMethodCallHandler { call, result ->
@@ -190,6 +204,8 @@ class MainActivity : FlutterFragmentActivity() {
         SmsReceiver.eventSink = null
         UpiNotificationListener.eventSink = null
         ioExecutor.shutdown()
+        unregisterReceiver(screenReceiver)
+        lockChannel = null
         super.onDestroy()
     }
 }

@@ -74,9 +74,7 @@ void main() {
   }
 
   test('own transfer preserves total and reverses both legs', () async {
-    await dao.addAccount(
-      const BankSetupInput(name: 'Second', balancePaise: 0),
-    );
+    await dao.addAccount(const BankSetupInput(name: 'Second', balancePaise: 0));
     final other = (await dao.watchAccounts().first)
         .singleWhere((a) => a.name == 'Second')
         .id;

@@ -67,11 +67,12 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
     return '$d/$m/${dt.year}';
   }
 
-  String _formatTime(DateTime dt) {
-    final h = dt.hour.toString().padLeft(2, '0');
-    final min = dt.minute.toString().padLeft(2, '0');
-    return '$h:$min';
+  String _clock(int hour, int minute) {
+    final h = hour % 12 == 0 ? 12 : hour % 12;
+    return "$h:${minute.toString().padLeft(2,'0')} ${hour < 12 ? 'AM' : 'PM'}";
   }
+
+  String _formatTime(DateTime dt) => _clock(dt.hour,dt.minute);
 
   DateTime? _parseDate(String raw) {
     final match =
@@ -132,15 +133,18 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
     final parsed = _parseTime(_timeController.text);
     final now = TimeOfDay.now();
     final picked = await showTimePicker(
+      builder: (ctx, child) => Localizations.override(
+        context: ctx, locale: const Locale('en', 'US'),
+        child: MediaQuery(data: MediaQuery.of(ctx).copyWith(alwaysUse24HourFormat: false),
+          child: child!)),
       context: context,
       initialTime: parsed != null
           ? TimeOfDay(hour: parsed.hour, minute: parsed.minute)
           : now,
     );
     if (picked != null) {
-      final h = picked.hour.toString().padLeft(2, '0');
-      final m = picked.minute.toString().padLeft(2, '0');
-      _timeController.text = '$h:$m';
+      if (!mounted) return;
+      _timeController.text = _clock(picked.hour, picked.minute);
     }
   }
 
@@ -398,10 +402,11 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                     flex: 2,
                     child: TextFormField(
                       controller: _timeController,
-                      keyboardType: TextInputType.datetime,
+                      readOnly: true,
+                      onTap: _pickTime,
                       decoration: InputDecoration(
                         labelText: 'Time',
-                        hintText: 'HH:MM',
+                        hintText: '5:30 PM',
                         suffixIcon: IconButton(
                           icon: const Icon(Icons.schedule_rounded, size: 18),
                           onPressed: _pickTime,
@@ -410,7 +415,7 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                       ),
                       validator: (v) {
                         if (v == null || _parseTime(v) == null) {
-                          return 'Use HH:MM';
+                          return 'Use 5:30 PM';
                         }
                         return null;
                       },

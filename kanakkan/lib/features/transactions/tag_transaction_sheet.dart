@@ -34,7 +34,7 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
   late String _bucket;
   late String _accountId;
   String? _categoryId;
-  bool _rememberRule = true;
+  bool _rememberRule = false;
   bool _isBusy = false;
 
   @override
@@ -68,7 +68,8 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
             bucket: _bucket,
             categoryId: _categoryId,
             payeeName: displayName,
-            rulePattern: ruleKey,
+            rulePattern: widget.transaction.upiVpa?.trim().isNotEmpty == true
+              ? ruleKey : displayName,
             savePayeeRule: _rememberRule,
             accountId: _accountId,
           );
@@ -527,11 +528,11 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
               contentPadding: EdgeInsets.zero,
               title: Text(
                 vpa != null && vpa.isNotEmpty
-                    ? 'Always auto-tag UPI ID "$vpa"'
-                    : 'Always auto-tag "${widget.transaction.payee}"',
+                    ? 'Remember category for UPI ID "$vpa"'
+                    : 'Remember category for the saved name',
               ),
               onChanged: (val) =>
-                  setState(() => _rememberRule = val ?? true),
+                  setState(() => _rememberRule = val ?? false),
             ),
             const SizedBox(height: 10),
             FilledButton(

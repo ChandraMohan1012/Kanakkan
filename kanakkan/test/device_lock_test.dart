@@ -3,7 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kanakkan/core/device_lock.dart';
 
 void main() {
-  testWidgets('denial keeps ledger hidden, unlock and background relock', (
+  testWidgets('denial needs retry, short background keeps session', (
     tester,
   ) async {
     bool granted = false;
@@ -19,14 +19,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Private ledger'), findsNothing);
     granted = true;
-    await tester.tap(find.text('Unlock'));
+    await tester.tap(find.text('Retry'));
     await tester.pumpAndSettle();
     expect(find.text('Private ledger'), findsOneWidget);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
-    expect(find.text('Private ledger'), findsNothing);
-    expect(find.text('Unlock'), findsOneWidget);
+    expect(find.text('Private ledger'), findsOneWidget);
+    expect(find.text('Retry'), findsNothing);
   });
 
   testWidgets('unlocks when system prompt leaves lifecycle inactive', (

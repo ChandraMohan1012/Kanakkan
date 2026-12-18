@@ -341,7 +341,8 @@ class SettingsScreen extends ConsumerWidget {
                         return ListTile(
                           contentPadding: EdgeInsets.zero,
                           title: Text(r.displayName),
-                          subtitle: Text('Bucket: ${r.bucket.toUpperCase()}'),
+                          subtitle: Text('Match: ${r.payeePattern}\nBucket: ${r.bucket.toUpperCase()}'),
+                          isThreeLine: true,
                           trailing: IconButton(
                             icon: const Icon(Icons.delete_outline_rounded),
                             onPressed: () => sheetRef

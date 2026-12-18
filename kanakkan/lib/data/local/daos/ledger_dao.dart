@@ -1,7 +1,6 @@
 import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
-import '../../../core/utils/string_utils.dart';
 import '../app_database.dart';
 
 class BankSetupInput {
@@ -404,6 +403,7 @@ class LedgerDao {
   }
 
   static const _genericPayees = {
+    'unknown sender', 'unknown recipient',
     'unknown',
     'upi',
     'gpay',
@@ -1195,11 +1195,11 @@ class LedgerDao {
         }
       }
 
-      // Auto-tag & rename via PayeeRules (matching UPI VPA first, then payee text)
+      // Use verified exact keys for tagging only. Never overwrite the captured name.
       final matchedRule = isAtmWithdrawal
           ? null
           : await _findMatchingRule(payee: payee, upiVpa: upiVpa);
-      final effectivePayee = matchedRule?.displayName ?? payee.trim();
+      final effectivePayee = payee.trim();
       final resolved = isAtmWithdrawal
           ? (type: 'transfer', bucket: null)
           : await _resolveIncomingCreditAsFriendOrLoan(
@@ -1350,7 +1350,7 @@ class LedgerDao {
       );
 
       final matchedRule = await _findMatchingRule(payee: payee, upiVpa: upiVpa);
-      final effectivePayee = matchedRule?.displayName ?? payee.trim();
+      final effectivePayee = payee.trim();
       final resolved = await _resolveIncomingCreditAsFriendOrLoan(
         type: type,
         amountPaise: amountPaise,
@@ -1423,10 +1423,8 @@ class LedgerDao {
     for (final loan in pendingLoans) {
       final personLower = loan.personName.trim().toLowerCase();
       if (personLower.isEmpty) continue;
-      final nameMatches =
-          rawLower.contains(personLower) ||
-          effLower.contains(personLower) ||
-          personLower.contains(effLower);
+      final nameMatches = !_genericPayees.contains(rawLower) &&
+          rawLower == personLower && effLower == personLower;
       if (nameMatches) {
         await (db.update(
           db.friendLoans,
@@ -1453,51 +1451,16 @@ class LedgerDao {
     required String payee,
     String? upiVpa,
   }) async {
-    final rules = await (db.select(
-      db.payeeRules,
-    )..where((r) => r.isDeleted.equals(false))).get();
-    final vpaLower = upiVpa?.trim().toLowerCase();
-    final payeeLower = payee.trim().toLowerCase();
-
-    if (vpaLower != null && vpaLower.isNotEmpty) {
-      for (final rule in rules) {
-        if (vpaLower == rule.payeePattern ||
-            vpaLower.contains(rule.payeePattern)) {
-          return rule;
-        }
-      }
-    }
-    for (final rule in rules) {
-      if (payeeLower == rule.payeePattern ||
-          payeeLower.contains(rule.payeePattern)) {
-        return rule;
-      }
-    }
-
-    // Fuzzy token / Levenshtein edit-distance match (e.g. "Petroal Bunk" vs "Petrol Bunk")
-    final payeeTokens = _tokenizePayee(payeeLower);
-    for (final rule in rules) {
-      if (StringUtils.isFuzzyPayeeMatch(payeeLower, rule.payeePattern)) {
-        return rule;
-      }
-      final patternTokens = _tokenizePayee(rule.payeePattern);
-      if (payeeTokens.isEmpty || patternTokens.isEmpty) continue;
-      final overlap = payeeTokens.intersection(patternTokens).length;
-      final minLen = payeeTokens.length < patternTokens.length
-          ? payeeTokens.length
-          : patternTokens.length;
-      if (minLen > 0 && overlap / minLen >= 0.6) {
-        return rule;
-      }
-    }
-    return null;
-  }
-
-  Set<String> _tokenizePayee(String text) {
-    return text
-        .split(RegExp(r'[^a-z0-9]+'))
-        .where((t) => t.length >= 2)
-        .toSet();
+    final vpa = upiVpa?.trim().toLowerCase() ?? '';
+    final name = payee.trim().toLowerCase();
+    final key = vpa.isNotEmpty ? vpa : name;
+    if (key.isEmpty || _genericPayees.contains(key)) return null;
+    final rows = await (db.select(db.payeeRules)..where((r) =>
+        r.isDeleted.equals(false) & r.payeePattern.equals(key))).get();
+    if (rows.length != 1) return null;
+    final rule = rows.single;
+    if (vpa.isEmpty && rule.displayName.trim().toLowerCase() != name) return null;
+    return rule;
   }
 
   Future<void> _upsertPayeeRule({
@@ -1508,6 +1471,7 @@ class LedgerDao {
     required DateTime now,
   }) async {
     final pattern = patternKey.trim().toLowerCase();
+    if (_genericPayees.contains(pattern)) return;
     final existing =
         await (db.select(db.payeeRules)..where(
               (r) => r.payeePattern.equals(pattern) & r.isDeleted.equals(false),
