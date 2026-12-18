@@ -25,6 +25,8 @@ void main() {
     expect(calc(0, 5), 0);
     expect(calc(-100, 5), 0);
     expect(calc(100000, 0), 0);
+    expect(safeDayPaise(pool: 1, bills: 0, goal: 0, days: 3), 0);
+    expect(safeDayPaise(pool: 5000, bills: 6000, goal: 2000, days: 5), 0);
     expect(() => calc(100000, 3, funded: -1), throwsArgumentError);
   });
 }

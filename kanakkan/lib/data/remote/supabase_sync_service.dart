@@ -4,7 +4,10 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../sms/sms_bridge_service.dart';
 import '../local/app_database.dart';
 import '../local/daos/ledger_dao.dart';
+import 'circuit_breaker.dart';
+import 'error_reporter.dart';
 import 'feature_usage_tracker.dart';
+import 'retry_policy.dart';
 
 class SyncResult {
   final int pushedCount;
@@ -26,7 +29,12 @@ class SupabaseSyncService {
 
   final LedgerDao dao;
   final bool isConfigured;
+  final RetryPolicy _retry;
+  final CircuitBreaker _circuitBreaker;
+  final DateTime Function() _now;
   Future<SyncResult>? _inFlightSync;
+  String? _inFlightSyncUserId;
+  DateTime? _rateLimitedUntil;
   Future<void> _linkTail = Future<void>.value();
 
   Future<void> _queueLinks(String uid, [Map<String, dynamic>? params]) {
@@ -67,10 +75,18 @@ class SupabaseSyncService {
     });
   }
 
-  SupabaseSyncService({required this.dao, bool? isConfiguredOverride})
-    : isConfigured =
-          isConfiguredOverride ??
-          (supabaseUrl.isNotEmpty && supabaseAnonKey.isNotEmpty);
+  SupabaseSyncService({
+    required this.dao,
+    bool? isConfiguredOverride,
+    RetryPolicy? retryPolicy,
+    CircuitBreaker? circuitBreaker,
+    DateTime Function()? now,
+  }) : isConfigured =
+           isConfiguredOverride ??
+           (supabaseUrl.isNotEmpty && supabaseAnonKey.isNotEmpty),
+       _retry = retryPolicy ?? RetryPolicy(),
+       _circuitBreaker = circuitBreaker ?? CircuitBreaker(),
+       _now = now ?? DateTime.now;
 
   SupabaseClient? get _client => isConfigured ? Supabase.instance.client : null;
 
@@ -80,6 +96,7 @@ class SupabaseSyncService {
   Future<SyncResult?> tryBackgroundSync() async {
     if (!isConfigured || currentUser == null) return null;
     try {
+      _circuitBreaker.acquire();
       return await syncNow();
     } catch (_) {
       return null;
@@ -188,11 +205,23 @@ class SupabaseSyncService {
   }
 
   Future<SyncResult> syncNow() {
+    final uid = currentUser?.id;
+    final limitedUntil = _rateLimitedUntil;
+    if (limitedUntil != null && _now().isBefore(limitedUntil)) {
+      return Future.error(
+        RateLimitException(retryAfter: limitedUntil.difference(_now())),
+      );
+    }
     final existing = _inFlightSync;
-    if (existing != null) return existing;
+    if (existing != null && _inFlightSyncUserId == uid) return existing;
 
-    final future = _runSync().whenComplete(() {
-      _inFlightSync = null;
+    _inFlightSyncUserId = uid;
+    late final Future<SyncResult> future;
+    future = _runSync().whenComplete(() {
+      if (identical(_inFlightSync, future)) {
+        _inFlightSync = null;
+        _inFlightSyncUserId = null;
+      }
     });
     _inFlightSync = future;
     return future;
@@ -205,29 +234,60 @@ class SupabaseSyncService {
       throw StateError('Sign in to Supabase before syncing.');
     }
 
+    final sw = Stopwatch()..start();
     final userId = user.id;
-    // Merge before collecting pending writes. A database trigger guards the
-    // remaining race between this read and the server's row lock.
-    var pulled = await _pull(client, userId);
-    var bundle = await dao.getUnsyncedBundle();
-    if (currentUser?.id != userId) {
-      throw StateError('Session changed during sync.');
-    }
+    bool sameSession() => currentUser?.id == userId;
+
     try {
-      await _push(client, userId, bundle);
-    } on PostgrestException catch (error) {
-      if (error.code != 'K0001' || currentUser?.id != userId) rethrow;
-      pulled += await _pull(client, userId, full: true);
-      bundle = await dao.getUnsyncedBundle();
-      await _push(client, userId, bundle);
+      // Merge before collecting pending writes. A database trigger guards the
+      // remaining race between this read and the server's row lock.
+      var pulled = await _retry.run(
+        () => _pull(client, userId),
+        shouldAbort: () => !sameSession(),
+      );
+      var bundle = await dao.getUnsyncedBundle();
+      if (!sameSession()) {
+        throw StateError('Session changed during sync.');
+      }
+      try {
+        await _retry.run(
+          () => _push(client, userId, bundle),
+          shouldAbort: () => !sameSession(),
+        );
+      } on PostgrestException catch (error) {
+        if (error.code != 'K0001' || !sameSession()) rethrow;
+        pulled += await _retry.run(
+          () => _pull(client, userId, full: true),
+          shouldAbort: () => !sameSession(),
+        );
+        bundle = await dao.getUnsyncedBundle();
+        await _retry.run(
+          () => _push(client, userId, bundle),
+          shouldAbort: () => !sameSession(),
+        );
+      }
+      if (!sameSession()) {
+        throw StateError('Session changed during sync.');
+      }
+      await dao.markBundleSynced(bundle);
+      await _queueLinks(userId);
+      await _syncUsageAndHealth(client, userId);
+      _circuitBreaker.recordSuccess();
+      return SyncResult(pushedCount: bundle.totalCount, pulledCount: pulled);
+    } catch (error, stack) {
+      final retryAfter = _retry.extractRetryAfter(error);
+      if (retryAfter != null && retryAfter > Duration.zero) {
+        _rateLimitedUntil = _now().add(retryAfter);
+      }
+      _circuitBreaker.recordFailure(transient: _retry.isTransient(error));
+      ErrorReporter.recordError(
+        error,
+        stack,
+        operation: 'sync',
+        duration: sw.elapsed,
+      );
+      rethrow;
     }
-    if (currentUser?.id != userId) {
-      throw StateError('Session changed during sync.');
-    }
-    await dao.markBundleSynced(bundle);
-    await _queueLinks(userId);
-    await _syncUsageAndHealth(client, userId);
-    return SyncResult(pushedCount: bundle.totalCount, pulledCount: pulled);
   }
 
   Future<void> _push(
