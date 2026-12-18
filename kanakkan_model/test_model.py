@@ -74,12 +74,14 @@ class ModelLifecycleAndEvaluationTests(unittest.TestCase):
             user_id="user_eval_1",
             email="test@example.com",
             accounts=[],
-            cycles=[],
-            transactions=txns,
+            salary_cycles=[],
             categories=[],
-            rules=[],
-            total_balance_paise=0,
-            active_goal_paise=0,
+            transactions=txns,
+            payee_rules=[],
+            recurring_bills=[],
+            friend_loans=[],
+            feature_usage_daily=[],
+            capture_health=None,
         )
         card = train._train_for_snapshot(snap)
         self.assertEqual(card["status"], "trained")
@@ -97,12 +99,14 @@ class ModelLifecycleAndEvaluationTests(unittest.TestCase):
             user_id="user_eval_2",
             email="test@example.com",
             accounts=[],
-            cycles=[],
-            transactions=txns,
+            salary_cycles=[],
             categories=[],
-            rules=[],
-            total_balance_paise=0,
-            active_goal_paise=0,
+            transactions=txns,
+            payee_rules=[],
+            recurring_bills=[],
+            friend_loans=[],
+            feature_usage_daily=[],
+            capture_health=None,
         )
         card = train._train_for_snapshot(snap)
         self.assertEqual(card["status"], "trained")
