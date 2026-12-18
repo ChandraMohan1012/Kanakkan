@@ -404,10 +404,18 @@ class LedgerDao {
     final txnTime = timestamp ?? now;
     final cleanPayee = payee.trim();
     if (!const {'debit', 'credit', 'transfer'}.contains(type)) {
-      throw ArgumentError.value(type, 'type', 'Must be debit, credit, or transfer');
+      throw ArgumentError.value(
+        type,
+        'type',
+        'Must be debit, credit, or transfer',
+      );
     }
     if (amountPaise <= 0) {
-      throw ArgumentError.value(amountPaise, 'amountPaise', 'Amount must be positive');
+      throw ArgumentError.value(
+        amountPaise,
+        'amountPaise',
+        'Amount must be positive',
+      );
     }
     if (bucket != null &&
         !const {'need', 'want', 'saving', 'income'}.contains(bucket)) {
@@ -864,10 +872,18 @@ class LedgerDao {
     required DateTime nextDueDate,
   }) async {
     if (expectedAmountPaise <= 0) {
-      throw ArgumentError.value(expectedAmountPaise, 'expectedAmountPaise', 'Amount must be positive');
+      throw ArgumentError.value(
+        expectedAmountPaise,
+        'expectedAmountPaise',
+        'Amount must be positive',
+      );
     }
     if (!const {'weekly', 'monthly', 'yearly'}.contains(cadence)) {
-      throw ArgumentError.value(cadence, 'cadence', 'Must be weekly, monthly, or yearly');
+      throw ArgumentError.value(
+        cadence,
+        'cadence',
+        'Must be weekly, monthly, or yearly',
+      );
     }
     await db
         .into(db.recurringBills)
@@ -941,10 +957,18 @@ class LedgerDao {
     final cleanName = personName.trim();
     final cleanNote = note?.trim().isEmpty ?? true ? null : note?.trim();
     if (!const {'lent', 'borrowed'}.contains(direction)) {
-      throw ArgumentError.value(direction, 'direction', 'Must be lent or borrowed');
+      throw ArgumentError.value(
+        direction,
+        'direction',
+        'Must be lent or borrowed',
+      );
     }
     if (amountPaise <= 0) {
-      throw ArgumentError.value(amountPaise, 'amountPaise', 'Amount must be positive');
+      throw ArgumentError.value(
+        amountPaise,
+        'amountPaise',
+        'Amount must be positive',
+      );
     }
 
     await db.transaction(() async {

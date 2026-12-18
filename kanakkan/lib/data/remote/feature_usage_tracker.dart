@@ -11,9 +11,7 @@ class FeatureUsageTracker {
   static final FeatureUsageTracker instance = FeatureUsageTracker._();
 
   /// Test-only isolated instance constructor.
-  FeatureUsageTracker.forTest({
-    required this._dirProvider,
-  });
+  FeatureUsageTracker.forTest({required this._dirProvider});
 
   final Future<Directory?> Function()? _dirProvider;
   final Map<String, int> _pending = {};
@@ -136,7 +134,9 @@ class FeatureUsageTracker {
     String? userId,
   }) {
     final uid = userId ?? _activeUserId;
-    if (uid == null || uid.isEmpty || items.isEmpty) return Future<void>.value();
+    if (uid == null || uid.isEmpty || items.isEmpty) {
+      return Future<void>.value();
+    }
     return _serialized(() async {
       await _ensureLoaded();
       for (final item in items) {
