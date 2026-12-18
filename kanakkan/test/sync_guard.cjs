@@ -18,14 +18,19 @@ async function check() {
     const user = '11111111-1111-4111-8111-111111111111';
     await db.exec("insert into auth.users values ('" + user + "')");
     const upsert = (name,time) => db.query(`insert into public.accounts(id,user_id,name,updated_at)
-        values ('test',$1,$2,$3) on conflict (id) do update
+        values ('test',$1,$2,$3) on conflict (user_id,id) do update
         set name=excluded.name, updated_at=excluded.updated_at`,[user,name,time]);
     await upsert('first','2026-01-02');
     await assert.rejects(upsert('stale','2026-01-01'),{code:'K0001'});
     const read = async () => (await db.query('select name from public.accounts')).rows[0].name;
     assert.equal(await read(),'first');
-    await upsert('tie','2026-01-02');
-    assert.equal(await read(),'tie');
+    // Conflicting equal-timestamp write must be rejected with K0001
+    await assert.rejects(upsert('tie','2026-01-02'),{code:'K0001'});
+    assert.equal(await read(),'first');
+    // Idempotent retry at equal timestamp succeeds
+    await upsert('first','2026-01-02');
+    assert.equal(await read(),'first');
+    // Newer timestamp succeeds
     await upsert('fresh','2026-01-03');
     assert.equal(await read(),'fresh');
     console.log('Sync guard passed');

@@ -36,6 +36,8 @@ class SupabaseSyncService {
   String? _inFlightSyncUserId;
   DateTime? _rateLimitedUntil;
   Future<void> _linkTail = Future<void>.value();
+  Future<void>? _signOutInFlight;
+  bool _isSigningOut = false;
 
   Future<void> _queueLinks(String uid, [Map<String, dynamic>? params]) {
     final job = _linkTail.then((_) async {
@@ -94,7 +96,7 @@ class SupabaseSyncService {
 
   /// Safe background sync that never throws if offline or unauthenticated.
   Future<SyncResult?> tryBackgroundSync() async {
-    if (!isConfigured || currentUser == null) return null;
+    if (!isConfigured || currentUser == null || _isSigningOut) return null;
     try {
       _circuitBreaker.acquire();
       return await syncNow();
@@ -154,25 +156,68 @@ class SupabaseSyncService {
     return msg;
   }
 
-  Future<void> signOut({bool clearLocalData = true, bool force = false}) async {
+  Future<void> signOut({bool clearLocalData = true, bool force = false}) {
+    final activeSignOut = _signOutInFlight;
+    if (activeSignOut != null) return activeSignOut;
+
+    final future = _runSignOut(clearLocalData: clearLocalData, force: force)
+        .whenComplete(() {
+          _signOutInFlight = null;
+          _isSigningOut = false;
+        });
+    _signOutInFlight = future;
+    return future;
+  }
+
+  Future<void> _runSignOut({
+    required bool clearLocalData,
+    required bool force,
+  }) async {
+    _isSigningOut = true;
+    // Wait for any in-flight sync so capture/sync writes don't race with logout.
+    final activeSync = _inFlightSync;
+    if (activeSync != null) {
+      try {
+        await activeSync;
+      } catch (_) {}
+    }
+
     if (clearLocalData && !force) {
       final unsynced = await dao.getUnsyncedBundle();
       if (unsynced.totalCount > 0) {
         await syncNow();
-        final remaining = await dao.getUnsyncedBundle();
-        if (remaining.totalCount > 0) {
+      }
+      // Recheck right before clearing local data in case a background capture arrived.
+      final remaining = await dao.getUnsyncedBundle();
+      if (remaining.totalCount > 0) {
+        throw StateError(
+          'You have ${remaining.totalCount} unsynced changes. Connect to internet and sync first.',
+        );
+      }
+    } else {
+      await _tryBestEffortSyncBeforeForcedSignOut();
+    }
+    FeatureUsageTracker.instance.setActiveUser(null);
+    _circuitBreaker.reset();
+    await _client?.auth.signOut();
+    if (clearLocalData) {
+      if (!force) {
+        final finalCheck = await dao.getUnsyncedBundle();
+        if (finalCheck.totalCount > 0) {
           throw StateError(
-            'You have ${remaining.totalCount} unsynced changes. Connect to internet and sync first.',
+            'New local changes arrived during sign out (${finalCheck.totalCount} unsynced). Please retry.',
           );
         }
       }
-    } else {
-      await tryBackgroundSync();
-    }
-    await _client?.auth.signOut();
-    if (clearLocalData) {
       await dao.clearLocalUserData();
     }
+  }
+
+  Future<void> _tryBestEffortSyncBeforeForcedSignOut() async {
+    if (!isConfigured || currentUser == null) return;
+    try {
+      await syncNow();
+    } catch (_) {}
   }
 
   static const String authRedirectUrl = 'io.supabase.kanakkan://login-callback';
@@ -236,6 +281,7 @@ class SupabaseSyncService {
 
     final sw = Stopwatch()..start();
     final userId = user.id;
+    FeatureUsageTracker.instance.setActiveUser(userId);
     bool sameSession() => currentUser?.id == userId;
 
     try {
@@ -307,7 +353,7 @@ class SupabaseSyncService {
       });
     }
 
-    // Push in FK-safe order (accounts & salary_cycles before transactions)
+    // Push in FK-safe order (accounts, salary_cycles & categories before payee_rules & transactions)
     if (bundle.accounts.isNotEmpty) {
       await client.from('accounts').upsert([
         for (final a in bundle.accounts)
@@ -322,7 +368,7 @@ class SupabaseSyncService {
             'updated_at': a.updatedAt.toUtc().toIso8601String(),
             'is_deleted': a.isDeleted,
           },
-      ]);
+      ], onConflict: 'user_id,id');
     }
 
     if (bundle.cycles.isNotEmpty) {
@@ -339,7 +385,23 @@ class SupabaseSyncService {
             'updated_at': c.updatedAt.toUtc().toIso8601String(),
             'is_deleted': c.isDeleted,
           },
-      ]);
+      ], onConflict: 'user_id,id');
+    }
+
+    if (bundle.categories.isNotEmpty) {
+      await client.from('categories').upsert([
+        for (final c in bundle.categories)
+          {
+            'id': c.id,
+            'user_id': userId,
+            'name': c.name,
+            'bucket': c.bucket,
+            'icon_name': c.iconName,
+            'is_system': c.isSystem,
+            'updated_at': c.updatedAt.toUtc().toIso8601String(),
+            'is_deleted': c.isDeleted,
+          },
+      ], onConflict: 'user_id,id');
     }
 
     if (bundle.rules.isNotEmpty) {
@@ -355,7 +417,7 @@ class SupabaseSyncService {
             'updated_at': r.updatedAt.toUtc().toIso8601String(),
             'is_deleted': r.isDeleted,
           },
-      ]);
+      ], onConflict: 'user_id,id');
     }
 
     if (bundle.transactions.isNotEmpty) {
@@ -378,7 +440,7 @@ class SupabaseSyncService {
             'updated_at': t.updatedAt.toUtc().toIso8601String(),
             'is_deleted': t.isDeleted,
           },
-      ]);
+      ], onConflict: 'user_id,id');
     }
 
     if (bundle.bills.isNotEmpty) {
@@ -395,7 +457,7 @@ class SupabaseSyncService {
             'updated_at': b.updatedAt.toUtc().toIso8601String(),
             'is_deleted': b.isDeleted,
           },
-      ]);
+      ], onConflict: 'user_id,id');
     }
 
     if (bundle.friendLoans.isNotEmpty) {
@@ -415,23 +477,7 @@ class SupabaseSyncService {
             'updated_at': f.updatedAt.toUtc().toIso8601String(),
             'is_deleted': f.isDeleted,
           },
-      ]);
-    }
-
-    if (bundle.categories.isNotEmpty) {
-      await client.from('categories').upsert([
-        for (final c in bundle.categories)
-          {
-            'id': c.id,
-            'user_id': userId,
-            'name': c.name,
-            'bucket': c.bucket,
-            'icon_name': c.iconName,
-            'is_system': c.isSystem,
-            'updated_at': c.updatedAt.toUtc().toIso8601String(),
-            'is_deleted': c.isDeleted,
-          },
-      ]);
+      ], onConflict: 'user_id,id');
     }
   }
 
@@ -677,7 +723,9 @@ class SupabaseSyncService {
 
   Future<void> _syncUsageAndHealth(SupabaseClient client, String userId) async {
     final nowUtc = DateTime.now().toUtc().toIso8601String();
-    final pendingUsage = await FeatureUsageTracker.instance.drainPendingAsync();
+    final pendingUsage = await FeatureUsageTracker.instance.drainPendingAsync(
+      userId: userId,
+    );
 
     if (pendingUsage.isNotEmpty) {
       try {
@@ -706,9 +754,12 @@ class SupabaseSyncService {
                   u.delta,
               'updated_at': nowUtc,
             },
-        ]);
+        ], onConflict: 'user_id,id');
       } catch (_) {
-        await FeatureUsageTracker.instance.restorePendingAsync(pendingUsage);
+        await FeatureUsageTracker.instance.restorePendingAsync(
+          pendingUsage,
+          userId: userId,
+        );
       }
     }
 

@@ -12,6 +12,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'core/theme/app_theme.dart';
 import 'core/widgets/skeleton_widgets.dart';
 import 'data/remote/error_reporter.dart';
+import 'data/remote/feature_usage_tracker.dart';
 import 'data/remote/supabase_sync_service.dart';
 import 'data/remote/sync_http_client.dart';
 import 'features/onboarding/onboarding_screen.dart';
@@ -96,6 +97,7 @@ class _AppGateState extends ConsumerState<AppGate> {
     if (sync.isConfigured) {
       _authSub = Supabase.instance.client.auth.onAuthStateChange.listen((data) {
         if (data.event == AuthChangeEvent.signedIn) {
+          FeatureUsageTracker.instance.setActiveUser(data.session?.user.id);
           if (mounted) {
             Navigator.of(
               context,
