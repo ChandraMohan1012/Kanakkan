@@ -133,12 +133,109 @@ class RegularsScreen extends ConsumerWidget {
     return 'name:$name';
   }
 
-  Map<String, List<Transaction>> _profiles(List<Transaction> txns) {
+  Future<void> _manageLinks(
+    BuildContext context,
+    WidgetRef ref,
+    String anchor,
+  ) async {
+    final links = ref.read(personLinksProvider).asData?.value;
+    final tx = ref.read(allTransactionsProvider).asData?.value;
+    if (links == null || tx == null) return;
+    final current = links[anchor];
+    final raw = _profiles(tx, const {});
+    final choices = raw.keys
+        .where((k) => k != anchor && links[k] == null)
+        .toList();
+    final linked = links.keys
+        .where((k) => current != null && links[k]?.id == current.id)
+        .toList();
+    final selected = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      builder: (ctx) => ListView(
+        children: [
+          const ListTile(title: Text('Link Another Name')),
+          if (choices.isEmpty) const ListTile(title: Text('No unlinked names')),
+          for (final k in choices)
+            ListTile(
+              title: Text(raw[k]!.first.payee),
+              subtitle: Text('$k • ${raw[k]!.length} entries'),
+              onTap: () => Navigator.pop(ctx, k),
+            ),
+          if (linked.isNotEmpty) const ListTile(title: Text('Unlink')),
+          for (final k in linked)
+            ListTile(
+              title: Text(k),
+              trailing: const Icon(Icons.link_off),
+              onTap: () => Navigator.pop(ctx, k),
+            ),
+        ],
+      ),
+    );
+    if (selected == null || !context.mounted) return;
+    final remove = linked.contains(selected);
+    final label = current?.label ?? raw[selected]!.first.payee.trim();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(remove ? 'Unlink this identity?' : 'Same person?'),
+        content: Text(
+          remove
+              ? 'Remove $selected from $label? If only one key remains, both return to separate profiles.'
+              : 'Link $anchor and $selected as $label? This includes past and future exact matches.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(remove ? 'Unlink' : 'Confirm link'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await ref
+          .read(supabaseSyncProvider)
+          .changeLink(
+            anchor: anchor,
+            other: selected,
+            label: label,
+            expected: current?.id,
+            remove: remove,
+          );
+      if (context.mounted) Navigator.pop(context);
+      if (messenger.mounted) {
+        messenger.showSnackBar(
+          const SnackBar(content: Text('Profiles updated')),
+        );
+      }
+    } catch (_) {
+      if (messenger.mounted) {
+        messenger.showSnackBar(
+          const SnackBar(
+            content: Text('Could not verify link. Sync before retrying.'),
+          ),
+        );
+      }
+    }
+  }
+
+  Map<String, List<Transaction>> _profiles(
+    List<Transaction> txns,
+    Map<String, ({String id, String label})> links,
+  ) {
     final groups = <String, List<Transaction>>{};
     for (final t in txns) {
       if (t.isDeleted || (t.note ?? '').startsWith('own-transfer:')) continue;
       if (!{'credit', 'debit', 'transfer'}.contains(t.type)) continue;
-      final key = _key(t);
+      final raw = _key(t);
+      final id = links[raw]?.id;
+      final key = id == null ? raw : 'person:$id';
       if (key.isEmpty) continue;
       (groups[key] ??= []).add(t);
     }
@@ -169,7 +266,16 @@ class RegularsScreen extends ConsumerWidget {
             if (state.asData == null) {
               return const Center(child: CircularProgressIndicator());
             }
-            final rows = _profiles(state.asData!.value)[key] ?? <Transaction>[];
+            final aliases = ref.watch(personLinksProvider);
+            if (aliases.hasError) {
+              return const Center(child: Text('Could not load links'));
+            }
+            if (aliases.asData == null) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            final links = aliases.asData!.value;
+            final rows =
+                _profiles(state.asData!.value, links)[key] ?? <Transaction>[];
             if (rows.isEmpty) {
               return const Center(child: Text('No matching entries'));
             }
@@ -189,11 +295,18 @@ class RegularsScreen extends ConsumerWidget {
                   padding: const EdgeInsets.all(16),
                   children: [
                     Text(
-                      rows.first.payee,
+                      links[_key(rows.first)]?.label ?? rows.first.payee,
                       style: Theme.of(ctx).textTheme.titleLarge,
                     ),
+                    TextButton.icon(
+                      icon: const Icon(Icons.link),
+                      label: const Text('Link Another Name / Unlink'),
+                      onPressed: () => _manageLinks(ctx, ref, _key(rows.first)),
+                    ),
                     Text(
-                      key.startsWith('upi:')
+                      key.startsWith('person:')
+                          ? 'Confirmed aliases'
+                          : key.startsWith('upi:')
                           ? key.substring(4)
                           : 'Grouped by name',
                     ),
@@ -249,14 +362,16 @@ class RegularsScreen extends ConsumerWidget {
     final theme = Theme.of(context);
     final bills = ref.watch(recurringBillsProvider).asData?.value ?? const [];
     final history = ref.watch(allTransactionsProvider);
+    final aliases = ref.watch(personLinksProvider);
+    final links =
+        aliases.asData?.value ?? const <String, ({String id, String label})>{};
     final profiles =
-        _profiles(history.asData?.value ?? const <Transaction>[]).entries
-            .where((e) => e.value.length >= 2)
-            .toList()
-          ..sort(
-            (a, b) =>
-                b.value.first.timestamp.compareTo(a.value.first.timestamp),
-          );
+        _profiles(
+          history.asData?.value ?? const <Transaction>[],
+          links,
+        ).entries.where((e) => e.value.length >= 2).toList()..sort(
+          (a, b) => b.value.first.timestamp.compareTo(a.value.first.timestamp),
+        );
     final fmt = DateFormat('dd MMM yyyy');
 
     final monthlyTotalPaise = bills.fold<int>(
@@ -360,9 +475,9 @@ class RegularsScreen extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 8),
-          if (history.hasError)
+          if (history.hasError || aliases.hasError)
             const Text('Could not load regular payments')
-          else if (history.asData == null)
+          else if (history.asData == null || aliases.asData == null)
             const LinearProgressIndicator()
           else if (profiles.isEmpty)
             const Text('Two or more entries create a profile.')
@@ -370,9 +485,14 @@ class RegularsScreen extends ConsumerWidget {
             for (final group in profiles)
               Card(
                 child: ListTile(
-                  title: Text(group.value.first.payee),
+                  title: Text(
+                    links[_key(group.value.first)]?.label ??
+                        group.value.first.payee,
+                  ),
                   subtitle: Text(
-                    group.key.startsWith('upi:')
+                    group.key.startsWith('person:')
+                        ? 'Confirmed aliases'
+                        : group.key.startsWith('upi:')
                         ? group.key.substring(4)
                         : 'Grouped by name',
                   ),

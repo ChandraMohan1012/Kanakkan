@@ -27,6 +27,45 @@ class SupabaseSyncService {
   final LedgerDao dao;
   final bool isConfigured;
   Future<SyncResult>? _inFlightSync;
+  Future<void> _linkTail = Future<void>.value();
+
+  Future<void> _queueLinks(String uid, [Map<String, dynamic>? params]) {
+    final job = _linkTail.then((_) async {
+      final c = _client;
+      bool same() => currentUser?.id == uid;
+      if (c == null || !same()) throw StateError('Sign in first');
+      if (params != null) {
+        await c.rpc('change_person_link', params: params);
+      }
+      if (!same()) throw StateError('Session changed');
+      final data = await c.rpc('read_person_links');
+      final rows = (data as List).cast<Map<String, dynamic>>();
+      if (!same() || rows.any((r) => r['owner'] != uid)) {
+        throw StateError('Session changed');
+      }
+      await dao.replaceLinks(rows, same);
+    });
+    _linkTail = job.catchError((Object _) {});
+    return job;
+  }
+
+  Future<void> changeLink({
+    required String anchor,
+    required String other,
+    required String label,
+    required String? expected,
+    required bool remove,
+  }) async {
+    final uid = currentUser?.id;
+    if (uid == null) throw StateError('Sign in first');
+    await _queueLinks(uid, {
+      'p_anchor': anchor,
+      'p_other': other,
+      'p_label': label,
+      'p_expected': expected,
+      'p_remove': remove,
+    });
+  }
 
   SupabaseSyncService({required this.dao, bool? isConfiguredOverride})
     : isConfigured =
@@ -186,6 +225,7 @@ class SupabaseSyncService {
       throw StateError('Session changed during sync.');
     }
     await dao.markBundleSynced(bundle);
+    await _queueLinks(userId);
     await _syncUsageAndHealth(client, userId);
     return SyncResult(pushedCount: bundle.totalCount, pulledCount: pulled);
   }

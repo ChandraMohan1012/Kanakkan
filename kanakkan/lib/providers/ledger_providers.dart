@@ -17,6 +17,11 @@ final ledgerDaoProvider = Provider<LedgerDao>((ref) {
   return LedgerDao(ref.watch(databaseProvider));
 });
 
+final personLinksProvider =
+    StreamProvider<Map<String, ({String id, String label})>>((ref) {
+      return ref.watch(ledgerDaoProvider).watchLinks();
+    });
+
 final userSettingsProvider = StreamProvider<UserSetting?>((ref) {
   return ref.watch(ledgerDaoProvider).watchSettings();
 });

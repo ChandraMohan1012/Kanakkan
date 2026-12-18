@@ -21,6 +21,56 @@ class LedgerDao {
   final AppDatabase db;
   static const _uuid = Uuid();
 
+  Stream<Map<String, ({String id, String label})>> watchLinks() {
+    final p = db.people;
+    final a = db.personAliases;
+    return (db.select(a).join([innerJoin(p, p.id.equalsExp(a.personId))]))
+        .watch()
+        .map(
+          (rows) => {
+            for (final row in rows)
+              row.readTable(a).aliasKey: (
+                id: row.readTable(p).id,
+                label: row.readTable(p).displayName,
+              ),
+          },
+        );
+  }
+
+  Future<void> replaceLinks(
+    List<Map<String, dynamic>> rows,
+    bool Function() sameSession,
+  ) async {
+    await db.transaction(() async {
+      if (!sameSession()) throw StateError('Session changed');
+      await db.delete(db.personAliases).go();
+      await db.delete(db.people).go();
+      final seen = <String>{};
+      for (final r in rows) {
+        final pid = r['pid'] as String;
+        if (seen.add(pid)) {
+          await db
+              .into(db.people)
+              .insert(
+                PeopleCompanion.insert(
+                  id: pid,
+                  displayName: r['label'] as String,
+                ),
+              );
+        }
+        await db
+            .into(db.personAliases)
+            .insert(
+              PersonAliasesCompanion.insert(
+                aliasKey: r['key'] as String,
+                personId: pid,
+              ),
+            );
+      }
+      if (!sameSession()) throw StateError('Session changed');
+    });
+  }
+
   Stream<UserSetting?> watchSettings() {
     return (db.select(
       db.userSettings,
@@ -403,7 +453,8 @@ class LedgerDao {
   }
 
   static const _genericPayees = {
-    'unknown sender', 'unknown recipient',
+    'unknown sender',
+    'unknown recipient',
     'unknown',
     'upi',
     'gpay',
@@ -562,6 +613,8 @@ class LedgerDao {
   /// signing in on the same device starts clean without mixing data.
   Future<void> clearLocalUserData() async {
     await db.transaction(() async {
+      await db.delete(db.personAliases).go();
+      await db.delete(db.people).go();
       await db.customStatement('DELETE FROM ledger_pull_cursor');
       await db.delete(db.transactions).go();
       await db.delete(db.friendLoans).go();
@@ -1423,8 +1476,10 @@ class LedgerDao {
     for (final loan in pendingLoans) {
       final personLower = loan.personName.trim().toLowerCase();
       if (personLower.isEmpty) continue;
-      final nameMatches = !_genericPayees.contains(rawLower) &&
-          rawLower == personLower && effLower == personLower;
+      final nameMatches =
+          !_genericPayees.contains(rawLower) &&
+          rawLower == personLower &&
+          effLower == personLower;
       if (nameMatches) {
         await (db.update(
           db.friendLoans,
@@ -1455,11 +1510,16 @@ class LedgerDao {
     final name = payee.trim().toLowerCase();
     final key = vpa.isNotEmpty ? vpa : name;
     if (key.isEmpty || _genericPayees.contains(key)) return null;
-    final rows = await (db.select(db.payeeRules)..where((r) =>
-        r.isDeleted.equals(false) & r.payeePattern.equals(key))).get();
+    final rows =
+        await (db.select(db.payeeRules)..where(
+              (r) => r.isDeleted.equals(false) & r.payeePattern.equals(key),
+            ))
+            .get();
     if (rows.length != 1) return null;
     final rule = rows.single;
-    if (vpa.isEmpty && rule.displayName.trim().toLowerCase() != name) return null;
+    if (vpa.isEmpty && rule.displayName.trim().toLowerCase() != name) {
+      return null;
+    }
     return rule;
   }
 
