@@ -13,7 +13,7 @@ import model_store
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from supabase_loader import refresh_session
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from cfo_engine import (
     fetch_live_benchmarks,
@@ -24,6 +24,15 @@ from supabase_loader import authenticate_user, fetch_real_user_snapshot
 from train import build_feature_text, train_and_verify
 
 app = FastAPI(title="Kanakkan CFO", version="1.0.0")
+MAX_REQUEST_BYTES = 65536
+
+
+@app.middleware("http")
+async def _limit_body_size(request: Request, call_next):
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit() and int(content_length) > MAX_REQUEST_BYTES:
+        return JSONResponse(status_code=413, content={"detail": "Request payload too large."})
+    return await call_next(request)
 
 
 class AuthPayload(BaseModel):
@@ -32,11 +41,11 @@ class AuthPayload(BaseModel):
 
 
 class PredictPayload(BaseModel):
-    payee: str
-    amount_inr: float
-    hour: int = 12
+    payee: str = Field(..., min_length=1, max_length=120)
+    amount_inr: float = Field(..., gt=0)
+    hour: int = Field(default=12, ge=0, le=23)
     is_weekend: bool = False
-    upi_vpa: str | None = None
+    upi_vpa: str | None = Field(default=None, max_length=160)
     email: str | None = None
     password: str | None = None
 
@@ -109,6 +118,19 @@ def _require_auth_inputs(
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "service": "kanakkan-cfo"}
+
+
+@app.delete("/api/account/artifacts")
+def delete_account_artifacts(
+    authorization: str | None = Header(default=None),
+) -> dict[str, str]:
+    bearer = _extract_bearer(authorization)
+    if not bearer:
+        raise HTTPException(status_code=401, detail="Authorization Bearer JWT required.")
+    snapshot = fetch_real_user_snapshot(bearer_token=bearer)
+    _check_rate_limit("delete_artifacts", snapshot.user_id, max_calls=5)
+    model_store.delete_user_artifacts(snapshot.user_id)
+    return {"status": "deleted"}
 
 
 class RefreshPayload(BaseModel):

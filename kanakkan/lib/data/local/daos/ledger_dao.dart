@@ -1,7 +1,6 @@
 import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
-import '../../../core/utils/string_utils.dart';
 import '../app_database.dart';
 
 class BankSetupInput {
@@ -22,10 +21,60 @@ class LedgerDao {
   final AppDatabase db;
   static const _uuid = Uuid();
 
+  Stream<Map<String, ({String id, String label})>> watchLinks() {
+    final p = db.people;
+    final a = db.personAliases;
+    return (db.select(a).join([innerJoin(p, p.id.equalsExp(a.personId))]))
+        .watch()
+        .map(
+          (rows) => {
+            for (final row in rows)
+              row.readTable(a).aliasKey: (
+                id: row.readTable(p).id,
+                label: row.readTable(p).displayName,
+              ),
+          },
+        );
+  }
+
+  Future<void> replaceLinks(
+    List<Map<String, dynamic>> rows,
+    bool Function() sameSession,
+  ) async {
+    await db.transaction(() async {
+      if (!sameSession()) throw StateError('Session changed');
+      await db.delete(db.personAliases).go();
+      await db.delete(db.people).go();
+      final seen = <String>{};
+      for (final r in rows) {
+        final pid = r['pid'] as String;
+        if (seen.add(pid)) {
+          await db
+              .into(db.people)
+              .insert(
+                PeopleCompanion.insert(
+                  id: pid,
+                  displayName: r['label'] as String,
+                ),
+              );
+        }
+        await db
+            .into(db.personAliases)
+            .insert(
+              PersonAliasesCompanion.insert(
+                aliasKey: r['key'] as String,
+                personId: pid,
+              ),
+            );
+      }
+      if (!sameSession()) throw StateError('Session changed');
+    });
+  }
+
   Stream<UserSetting?> watchSettings() {
-    return (db.select(db.userSettings)
-          ..where((t) => t.id.equals('default')))
-        .watchSingleOrNull();
+    return (db.select(
+      db.userSettings,
+    )..where((t) => t.id.equals('default'))).watchSingleOrNull();
   }
 
   Stream<List<Account>> watchAccounts() {
@@ -103,7 +152,9 @@ class LedgerDao {
   }) async {
     final now = DateTime.now();
     await db.transaction(() async {
-      await db.into(db.userSettings).insertOnConflictUpdate(
+      await db
+          .into(db.userSettings)
+          .insertOnConflictUpdate(
             UserSettingsCompanion.insert(
               id: 'default',
               userName: Value(userName.trim()),
@@ -114,7 +165,9 @@ class LedgerDao {
             ),
           );
 
-      await db.into(db.accounts).insert(
+      await db
+          .into(db.accounts)
+          .insert(
             AccountsCompanion.insert(
               id: _uuid.v4(),
               name: 'Cash Wallet',
@@ -128,7 +181,9 @@ class LedgerDao {
 
       for (final bank in banks) {
         final trimmedLast4 = bank.last4?.trim();
-        await db.into(db.accounts).insert(
+        await db
+            .into(db.accounts)
+            .insert(
               AccountsCompanion.insert(
                 id: _uuid.v4(),
                 name: bank.name.trim(),
@@ -148,8 +203,9 @@ class LedgerDao {
   }
 
   Future<void> updateUserName(String userName) async {
-    await (db.update(db.userSettings)..where((t) => t.id.equals('default')))
-        .write(
+    await (db.update(
+      db.userSettings,
+    )..where((t) => t.id.equals('default'))).write(
       UserSettingsCompanion(
         userName: Value(userName.trim()),
         updatedAt: Value(DateTime.now()),
@@ -159,8 +215,9 @@ class LedgerDao {
   }
 
   Future<void> setDefaultUpiAccount(String? accountId) async {
-    await (db.update(db.userSettings)..where((t) => t.id.equals('default')))
-        .write(
+    await (db.update(
+      db.userSettings,
+    )..where((t) => t.id.equals('default'))).write(
       UserSettingsCompanion(
         defaultUpiAccountId: Value(accountId),
         updatedAt: Value(DateTime.now()),
@@ -173,7 +230,9 @@ class LedgerDao {
     required String name,
     required String bucket, // 'need', 'want', 'saving', or 'income'
   }) async {
-    await db.into(db.categories).insert(
+    await db
+        .into(db.categories)
+        .insert(
           CategoriesCompanion.insert(
             id: _uuid.v4(),
             name: name.trim(),
@@ -185,9 +244,9 @@ class LedgerDao {
   }
 
   Future<void> deleteCategory(String id) async {
-    await (db.update(db.categories)
-          ..where((c) => c.id.equals(id) & c.isSystem.equals(false)))
-        .write(
+    await (db.update(
+      db.categories,
+    )..where((c) => c.id.equals(id) & c.isSystem.equals(false))).write(
       CategoriesCompanion(
         isDeleted: const Value(true),
         updatedAt: Value(DateTime.now()),
@@ -198,7 +257,9 @@ class LedgerDao {
 
   Future<void> addAccount(BankSetupInput input) async {
     final trimmedLast4 = input.last4?.trim();
-    await db.into(db.accounts).insert(
+    await db
+        .into(db.accounts)
+        .insert(
           AccountsCompanion.insert(
             id: _uuid.v4(),
             name: input.name.trim(),
@@ -218,8 +279,9 @@ class LedgerDao {
   Future<void> deleteAccount(String accountId) async {
     final now = DateTime.now();
     await db.transaction(() async {
-      await (db.update(db.accounts)..where((a) => a.id.equals(accountId)))
-          .write(
+      await (db.update(
+        db.accounts,
+      )..where((a) => a.id.equals(accountId))).write(
         AccountsCompanion(
           isDeleted: const Value(true),
           isActive: const Value(false),
@@ -227,9 +289,9 @@ class LedgerDao {
           isSynced: const Value(false),
         ),
       );
-      await (db.update(db.transactions)
-            ..where((t) => t.accountId.equals(accountId)))
-          .write(
+      await (db.update(
+        db.transactions,
+      )..where((t) => t.accountId.equals(accountId))).write(
         TransactionsCompanion(
           isDeleted: const Value(true),
           updatedAt: Value(now),
@@ -247,8 +309,9 @@ class LedgerDao {
   }) async {
     final now = DateTime.now();
     await db.transaction(() async {
-      await (db.update(db.salaryCycles)..where((c) => c.isActive.equals(true)))
-          .write(
+      await (db.update(
+        db.salaryCycles,
+      )..where((c) => c.isActive.equals(true))).write(
         SalaryCyclesCompanion(
           isActive: const Value(false),
           updatedAt: Value(now),
@@ -256,7 +319,9 @@ class LedgerDao {
         ),
       );
 
-      await db.into(db.salaryCycles).insert(
+      await db
+          .into(db.salaryCycles)
+          .insert(
             SalaryCyclesCompanion.insert(
               id: _uuid.v4(),
               salaryAmountPaise: salaryAmountPaise,
@@ -267,6 +332,58 @@ class LedgerDao {
               updatedAt: Value(now),
             ),
           );
+    });
+  }
+
+  Future<void> moveOwnMoney(String from, String to, int amount) async {
+    if (from == to || amount <= 0) throw ArgumentError('Invalid transfer');
+    await db.transaction(() async {
+      final rows =
+          await (db.select(db.accounts)..where(
+                (a) =>
+                    a.id.isIn([from, to]) &
+                    a.isActive.equals(true) &
+                    a.isDeleted.equals(false),
+              ))
+              .get();
+      if (rows.length != 2) throw StateError('Account unavailable');
+      final link = 'own-transfer:${_uuid.v4()}';
+      final at = DateTime.now();
+      for (final out in [true, false]) {
+        await addTransaction(
+          accountId: out ? from : to,
+          type: out ? 'debit' : 'credit',
+          amountPaise: amount,
+          payee: 'Own transfer',
+          note: link,
+          timestamp: at,
+        );
+      }
+    });
+  }
+
+  Future<void> undoOwnMove(String link) async {
+    if (!link.startsWith('own-transfer:')) throw ArgumentError('Invalid link');
+    await db.transaction(() async {
+      final rows =
+          await (db.select(db.transactions)..where(
+                (t) =>
+                    t.note.equals(link) &
+                    t.payee.equals('Own transfer') &
+                    t.isDeleted.equals(false),
+              ))
+              .get();
+      if (rows.isEmpty) return;
+      if (rows.length != 2 ||
+          rows.first.accountId == rows.last.accountId ||
+          rows.first.amountPaise != rows.last.amountPaise ||
+          !rows.any((t) => t.type == 'debit') ||
+          !rows.any((t) => t.type == 'credit')) {
+        throw StateError('Incomplete transfer. Reconcile first.');
+      }
+      for (final row in rows) {
+        await softDeleteTransaction(row.id);
+      }
     });
   }
 
@@ -286,9 +403,33 @@ class LedgerDao {
     final now = DateTime.now();
     final txnTime = timestamp ?? now;
     final cleanPayee = payee.trim();
+    if (!const {'debit', 'credit', 'transfer'}.contains(type)) {
+      throw ArgumentError.value(
+        type,
+        'type',
+        'Must be debit, credit, or transfer',
+      );
+    }
+    if (amountPaise <= 0) {
+      throw ArgumentError.value(
+        amountPaise,
+        'amountPaise',
+        'Amount must be positive',
+      );
+    }
+    if (bucket != null &&
+        !const {'need', 'want', 'saving', 'income'}.contains(bucket)) {
+      throw ArgumentError.value(
+        bucket,
+        'bucket',
+        'Must be need, want, saving, or income',
+      );
+    }
 
     await db.transaction(() async {
-      await db.into(db.transactions).insert(
+      await db
+          .into(db.transactions)
+          .insert(
             TransactionsCompanion.insert(
               id: _uuid.v4(),
               accountId: accountId,
@@ -305,13 +446,14 @@ class LedgerDao {
             ),
           );
 
-      final account = await (db.select(db.accounts)
-            ..where((a) => a.id.equals(accountId)))
-          .getSingleOrNull();
+      final account = await (db.select(
+        db.accounts,
+      )..where((a) => a.id.equals(accountId))).getSingleOrNull();
       if (account != null) {
         final delta = type == 'debit' ? -amountPaise : amountPaise;
-        await (db.update(db.accounts)..where((a) => a.id.equals(accountId)))
-            .write(
+        await (db.update(
+          db.accounts,
+        )..where((a) => a.id.equals(accountId))).write(
           AccountsCompanion(
             balancePaise: Value(account.balancePaise + delta),
             updatedAt: Value(now),
@@ -333,6 +475,8 @@ class LedgerDao {
   }
 
   static const _genericPayees = {
+    'unknown sender',
+    'unknown recipient',
     'unknown',
     'upi',
     'gpay',
@@ -350,33 +494,32 @@ class LedgerDao {
     String? incomingUpiVpa,
   }) {
     if (candidates.isEmpty) return false;
-    final normIn = incomingPayee.trim().toLowerCase();
-    final normInVpa = incomingUpiVpa?.trim().toLowerCase();
-    final inTokens = normIn
-        .split(RegExp(r'[^a-z0-9]+'))
-        .where((s) => s.length >= 3)
-        .toSet();
-    final inGeneric = normIn.isEmpty || _genericPayees.contains(normIn);
-
-    for (final c in candidates) {
-      final normCandVpa = c.upiVpa?.trim().toLowerCase();
-      if (normInVpa != null &&
-          normInVpa.isNotEmpty &&
-          normCandVpa != null &&
-          normCandVpa == normInVpa) {
-        return true;
-      }
-      final normCand = c.payee.trim().toLowerCase();
-      final candGeneric = normCand.isEmpty || _genericPayees.contains(normCand);
-      if (inGeneric || candGeneric) return true;
-      if (normIn.contains(normCand) || normCand.contains(normIn)) return true;
-      final candTokens = normCand
-          .split(RegExp(r'[^a-z0-9]+'))
-          .where((s) => s.length >= 3)
-          .toSet();
-      if (inTokens.intersection(candTokens).isNotEmpty) return true;
+    String normalize(String? value) {
+      return (value ?? '').trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
     }
-    return false;
+
+    final incomingVpa = normalize(incomingUpiVpa);
+    final payee = normalize(incomingPayee);
+
+    return candidates.any((candidate) {
+      final existingVpa = normalize(candidate.upiVpa);
+      final existingPayee = normalize(candidate.payee);
+
+      // Prefer UPI identity when both VPAs are available.
+      if (incomingVpa.isNotEmpty && existingVpa.isNotEmpty) {
+        return incomingVpa == existingVpa;
+      }
+
+      // Generic names cannot establish a duplicate.
+      if (payee.isEmpty ||
+          existingPayee.isEmpty ||
+          _genericPayees.contains(payee) ||
+          _genericPayees.contains(existingPayee)) {
+        return false;
+      }
+
+      return payee == existingPayee;
+    });
   }
 
   int _transactionBalanceDelta(Transaction txn) {
@@ -396,56 +539,137 @@ class LedgerDao {
     String? rulePattern,
     bool savePayeeRule = false,
     String? accountId,
+    int? amountPaise,
   }) async {
+    if (amountPaise != null && amountPaise <= 0) {
+      throw ArgumentError.value(
+        amountPaise,
+        'amountPaise',
+        'Amount must be positive',
+      );
+    }
     final now = DateTime.now();
     final cleanDisplay = payeeName?.trim();
     await db.transaction(() async {
-      String? nextAccountId;
-      if (accountId != null) {
-        final existing = await (db.select(db.transactions)
-              ..where((t) => t.id.equals(transactionId)))
-            .getSingleOrNull();
-        if (existing != null && existing.accountId != accountId) {
-          final newAccount = await (db.select(db.accounts)
-                ..where((a) => a.id.equals(accountId)))
-              .getSingleOrNull();
-          if (newAccount != null) {
-            final impact = _transactionBalanceDelta(existing);
-            final oldAccount = await (db.select(db.accounts)
-                  ..where((a) => a.id.equals(existing.accountId)))
-                .getSingleOrNull();
-            if (oldAccount != null) {
-              await (db.update(db.accounts)
-                    ..where((a) => a.id.equals(oldAccount.id)))
-                  .write(
-                AccountsCompanion(
-                  balancePaise: Value(oldAccount.balancePaise - impact),
-                  updatedAt: Value(now),
-                  isSynced: const Value(false),
-                ),
-              );
-            }
-            await (db.update(db.accounts)
-                  ..where((a) => a.id.equals(newAccount.id)))
-                .write(
+      final existing = await (db.select(
+        db.transactions,
+      )..where((t) => t.id.equals(transactionId))).getSingleOrNull();
+      if (existing == null || existing.isDeleted) {
+        throw StateError('Transaction not found');
+      }
+
+      final nextAmountPaise = amountPaise ?? existing.amountPaise;
+      final isOwnTransfer =
+          (existing.note ?? '').startsWith('own-transfer:') &&
+          nextAmountPaise != existing.amountPaise;
+
+      if (isOwnTransfer) {
+        final pairRows =
+            await (db.select(db.transactions)..where(
+                  (t) =>
+                      t.note.equals(existing.note!) & t.isDeleted.equals(false),
+                ))
+                .get();
+        for (final leg in pairRows) {
+          final oldDelta = _transactionBalanceDelta(leg);
+          final newDelta = _transactionBalanceDelta(
+            leg.copyWith(amountPaise: nextAmountPaise),
+          );
+          final diff = newDelta - oldDelta;
+          final acc = await (db.select(
+            db.accounts,
+          )..where((a) => a.id.equals(leg.accountId))).getSingleOrNull();
+          if (acc != null && diff != 0) {
+            await (db.update(
+              db.accounts,
+            )..where((a) => a.id.equals(acc.id))).write(
               AccountsCompanion(
-                balancePaise: Value(newAccount.balancePaise + impact),
+                balancePaise: Value(acc.balancePaise + diff),
                 updatedAt: Value(now),
                 isSynced: const Value(false),
               ),
             );
-            nextAccountId = newAccount.id;
           }
+          await (db.update(
+            db.transactions,
+          )..where((t) => t.id.equals(leg.id))).write(
+            TransactionsCompanion(
+              amountPaise: Value(nextAmountPaise),
+              updatedAt: Value(now),
+              isSynced: const Value(false),
+            ),
+          );
+        }
+        return;
+      }
+
+      final nextPayee = (cleanDisplay != null && cleanDisplay.isNotEmpty)
+          ? cleanDisplay
+          : existing.payee;
+      final oldImpact = _transactionBalanceDelta(existing);
+      final newImpact = _transactionBalanceDelta(
+        existing.copyWith(amountPaise: nextAmountPaise, payee: nextPayee),
+      );
+
+      String? nextAccountId;
+      if (accountId != null && accountId != existing.accountId) {
+        final newAccount = await (db.select(
+          db.accounts,
+        )..where((a) => a.id.equals(accountId))).getSingleOrNull();
+        if (newAccount != null) {
+          final oldAccount = await (db.select(
+            db.accounts,
+          )..where((a) => a.id.equals(existing.accountId))).getSingleOrNull();
+          if (oldAccount != null) {
+            await (db.update(
+              db.accounts,
+            )..where((a) => a.id.equals(oldAccount.id))).write(
+              AccountsCompanion(
+                balancePaise: Value(oldAccount.balancePaise - oldImpact),
+                updatedAt: Value(now),
+                isSynced: const Value(false),
+              ),
+            );
+          }
+          await (db.update(
+            db.accounts,
+          )..where((a) => a.id.equals(newAccount.id))).write(
+            AccountsCompanion(
+              balancePaise: Value(newAccount.balancePaise + newImpact),
+              updatedAt: Value(now),
+              isSynced: const Value(false),
+            ),
+          );
+          nextAccountId = newAccount.id;
+        }
+      } else if (newImpact != oldImpact) {
+        final acc = await (db.select(
+          db.accounts,
+        )..where((a) => a.id.equals(existing.accountId))).getSingleOrNull();
+        if (acc != null) {
+          await (db.update(
+            db.accounts,
+          )..where((a) => a.id.equals(acc.id))).write(
+            AccountsCompanion(
+              balancePaise: Value(acc.balancePaise + (newImpact - oldImpact)),
+              updatedAt: Value(now),
+              isSynced: const Value(false),
+            ),
+          );
         }
       }
 
-      await (db.update(db.transactions)
-            ..where((t) => t.id.equals(transactionId)))
-          .write(
+      await (db.update(
+        db.transactions,
+      )..where((t) => t.id.equals(transactionId))).write(
         TransactionsCompanion(
-          accountId:
-              nextAccountId != null ? Value(nextAccountId) : const Value.absent(),
-          bucket: Value(bucket),
+          accountId: nextAccountId != null
+              ? Value(nextAccountId)
+              : const Value.absent(),
+          amountPaise: Value(nextAmountPaise),
+          bucket: existing.type == 'transfer'
+              ? Value(existing.bucket)
+              : Value(bucket),
           categoryId: Value(categoryId),
           payee: cleanDisplay != null && cleanDisplay.isNotEmpty
               ? Value(cleanDisplay)
@@ -491,6 +715,9 @@ class LedgerDao {
   /// signing in on the same device starts clean without mixing data.
   Future<void> clearLocalUserData() async {
     await db.transaction(() async {
+      await db.delete(db.personAliases).go();
+      await db.delete(db.people).go();
+      await db.customStatement('DELETE FROM ledger_pull_cursor');
       await db.delete(db.transactions).go();
       await db.delete(db.friendLoans).go();
       await db.delete(db.recurringBills).go();
@@ -498,10 +725,15 @@ class LedgerDao {
       await db.delete(db.salaryCycles).go();
       await db.delete(db.accounts).go();
       await db.delete(db.unreadableSms).go();
-      await (db.delete(db.categories)
-            ..where((c) => c.isSystem.equals(false)))
-          .go();
-      await db.into(db.userSettings).insertOnConflictUpdate(
+      await (db.delete(
+        db.categories,
+      )..where((c) => c.isSystem.equals(false))).go();
+      await db
+          .update(db.categories)
+          .write(const CategoriesCompanion(isSynced: Value(false)));
+      await db
+          .into(db.userSettings)
+          .insertOnConflictUpdate(
             UserSettingsCompanion.insert(
               id: 'default',
               userName: const Value(''),
@@ -521,14 +753,14 @@ class LedgerDao {
   }) async {
     final now = DateTime.now();
     await db.transaction(() async {
-      final txn = await (db.select(db.transactions)
-            ..where((t) => t.id.equals(transactionId)))
-          .getSingleOrNull();
+      final txn = await (db.select(
+        db.transactions,
+      )..where((t) => t.id.equals(transactionId))).getSingleOrNull();
       if (txn == null || txn.isDeleted) return;
 
-      await (db.update(db.transactions)
-            ..where((t) => t.id.equals(transactionId)))
-          .write(
+      await (db.update(
+        db.transactions,
+      )..where((t) => t.id.equals(transactionId))).write(
         TransactionsCompanion(
           isDeleted: const Value(true),
           updatedAt: Value(now),
@@ -538,13 +770,14 @@ class LedgerDao {
 
       if (!reverseBalance) return;
 
-      final account = await (db.select(db.accounts)
-            ..where((a) => a.id.equals(txn.accountId)))
-          .getSingleOrNull();
+      final account = await (db.select(
+        db.accounts,
+      )..where((a) => a.id.equals(txn.accountId))).getSingleOrNull();
       if (account != null) {
         final reverseDelta = -_transactionBalanceDelta(txn);
-        await (db.update(db.accounts)..where((a) => a.id.equals(txn.accountId)))
-            .write(
+        await (db.update(
+          db.accounts,
+        )..where((a) => a.id.equals(txn.accountId))).write(
           AccountsCompanion(
             balancePaise: Value(account.balancePaise + reverseDelta),
             updatedAt: Value(now),
@@ -565,19 +798,26 @@ class LedgerDao {
     final now = DateTime.now();
 
     await db.transaction(() async {
-      final dup = await (db.select(db.transactions)
-            ..where((t) => t.id.equals(duplicateTxnId)))
-          .getSingleOrNull();
-      final target = await (db.select(db.transactions)
-            ..where((t) => t.id.equals(targetTxnId)))
-          .getSingleOrNull();
+      final dup = await (db.select(
+        db.transactions,
+      )..where((t) => t.id.equals(duplicateTxnId))).getSingleOrNull();
+      final target = await (db.select(
+        db.transactions,
+      )..where((t) => t.id.equals(targetTxnId))).getSingleOrNull();
       if (dup == null || target == null || dup.isDeleted || target.isDeleted) {
         return;
       }
+      if (dup.accountId != target.accountId ||
+          dup.type != target.type ||
+          dup.amountPaise != target.amountPaise ||
+          dup.type == 'transfer') {
+        throw StateError('Review both account entries before merging.');
+      }
 
       // Attach any missing UPI/SMS metadata from duplicate onto target
-      await (db.update(db.transactions)..where((t) => t.id.equals(target.id)))
-          .write(
+      await (db.update(
+        db.transactions,
+      )..where((t) => t.id.equals(target.id))).write(
         TransactionsCompanion(
           upiVpa: Value(target.upiVpa ?? dup.upiVpa),
           rawSms: Value(target.rawSms ?? dup.rawSms),
@@ -588,8 +828,9 @@ class LedgerDao {
       );
 
       // Learn payee rule if target is already classified
-      final rulePattern =
-          (dup.upiVpa?.isNotEmpty ?? false) ? dup.upiVpa! : dup.payee;
+      final rulePattern = (dup.upiVpa?.isNotEmpty ?? false)
+          ? dup.upiVpa!
+          : dup.payee;
       if (target.bucket != null && rulePattern.trim().isNotEmpty) {
         await _upsertPayeeRule(
           patternKey: rulePattern,
@@ -601,8 +842,9 @@ class LedgerDao {
       }
 
       // Soft-delete duplicate & reverse its balance effect
-      await (db.update(db.transactions)..where((t) => t.id.equals(dup.id)))
-          .write(
+      await (db.update(
+        db.transactions,
+      )..where((t) => t.id.equals(dup.id))).write(
         TransactionsCompanion(
           isDeleted: const Value(true),
           updatedAt: Value(now),
@@ -610,9 +852,9 @@ class LedgerDao {
         ),
       );
 
-      final account = await (db.select(db.accounts)
-            ..where((a) => a.id.equals(dup.accountId)))
-          .getSingleOrNull();
+      final account = await (db.select(
+        db.accounts,
+      )..where((a) => a.id.equals(dup.accountId))).getSingleOrNull();
       if (account != null) {
         final int reverseDelta;
         if (dup.type == 'debit') {
@@ -623,9 +865,9 @@ class LedgerDao {
           reverseDelta = 0;
         }
         if (reverseDelta != 0) {
-          await (db.update(db.accounts)
-                ..where((a) => a.id.equals(dup.accountId)))
-              .write(
+          await (db.update(
+            db.accounts,
+          )..where((a) => a.id.equals(dup.accountId))).write(
             AccountsCompanion(
               balancePaise: Value(account.balancePaise + reverseDelta),
               updatedAt: Value(now),
@@ -649,23 +891,23 @@ class LedgerDao {
   }) async {
     final now = DateTime.now();
     await db.transaction(() async {
-      final spend = await (db.select(db.transactions)
-            ..where((t) => t.id.equals(spendTxnId)))
-          .getSingleOrNull();
+      final spend = await (db.select(
+        db.transactions,
+      )..where((t) => t.id.equals(spendTxnId))).getSingleOrNull();
       if (spend == null || spend.isDeleted) return;
 
       int totalOffsetPaise = cashAmountPaise > 0 ? cashAmountPaise : 0;
 
       for (final creditId in creditTxnIds) {
-        final credit = await (db.select(db.transactions)
-              ..where((t) => t.id.equals(creditId)))
-            .getSingleOrNull();
+        final credit = await (db.select(
+          db.transactions,
+        )..where((t) => t.id.equals(creditId))).getSingleOrNull();
         if (credit == null || credit.isDeleted) continue;
         totalOffsetPaise += credit.amountPaise;
 
-        await (db.update(db.transactions)
-              ..where((t) => t.id.equals(credit.id)))
-            .write(
+        await (db.update(
+          db.transactions,
+        )..where((t) => t.id.equals(credit.id))).write(
           TransactionsCompanion(
             isDeleted: const Value(true),
             updatedAt: Value(now),
@@ -675,13 +917,13 @@ class LedgerDao {
       }
 
       if (cashAmountPaise > 0 && cashAccountId != null) {
-        final cashAcc = await (db.select(db.accounts)
-              ..where((a) => a.id.equals(cashAccountId)))
-            .getSingleOrNull();
+        final cashAcc = await (db.select(
+          db.accounts,
+        )..where((a) => a.id.equals(cashAccountId))).getSingleOrNull();
         if (cashAcc != null) {
-          await (db.update(db.accounts)
-                ..where((a) => a.id.equals(cashAcc.id)))
-              .write(
+          await (db.update(
+            db.accounts,
+          )..where((a) => a.id.equals(cashAcc.id))).write(
             AccountsCompanion(
               balancePaise: Value(cashAcc.balancePaise + cashAmountPaise),
               updatedAt: Value(now),
@@ -693,9 +935,9 @@ class LedgerDao {
 
       if (totalOffsetPaise > 0) {
         final nextAmount = spend.amountPaise - totalOffsetPaise;
-        await (db.update(db.transactions)
-              ..where((t) => t.id.equals(spend.id)))
-            .write(
+        await (db.update(
+          db.transactions,
+        )..where((t) => t.id.equals(spend.id))).write(
           TransactionsCompanion(
             amountPaise: Value(nextAmount > 0 ? nextAmount : 0),
             updatedAt: Value(now),
@@ -712,7 +954,23 @@ class LedgerDao {
     required String cadence,
     required DateTime nextDueDate,
   }) async {
-    await db.into(db.recurringBills).insert(
+    if (expectedAmountPaise <= 0) {
+      throw ArgumentError.value(
+        expectedAmountPaise,
+        'expectedAmountPaise',
+        'Amount must be positive',
+      );
+    }
+    if (!const {'weekly', 'monthly', 'yearly'}.contains(cadence)) {
+      throw ArgumentError.value(
+        cadence,
+        'cadence',
+        'Must be weekly, monthly, or yearly',
+      );
+    }
+    await db
+        .into(db.recurringBills)
+        .insert(
           RecurringBillsCompanion.insert(
             id: _uuid.v4(),
             title: title.trim(),
@@ -750,7 +1008,9 @@ class LedgerDao {
     required String body,
     required DateTime receivedAt,
   }) async {
-    await db.into(db.unreadableSms).insert(
+    await db
+        .into(db.unreadableSms)
+        .insert(
           UnreadableSmsCompanion.insert(
             id: _uuid.v4(),
             sender: sender,
@@ -779,9 +1039,25 @@ class LedgerDao {
     final txnTime = timestamp ?? now;
     final cleanName = personName.trim();
     final cleanNote = note?.trim().isEmpty ?? true ? null : note?.trim();
+    if (!const {'lent', 'borrowed'}.contains(direction)) {
+      throw ArgumentError.value(
+        direction,
+        'direction',
+        'Must be lent or borrowed',
+      );
+    }
+    if (amountPaise <= 0) {
+      throw ArgumentError.value(
+        amountPaise,
+        'amountPaise',
+        'Amount must be positive',
+      );
+    }
 
     await db.transaction(() async {
-      await db.into(db.friendLoans).insert(
+      await db
+          .into(db.friendLoans)
+          .insert(
             FriendLoansCompanion.insert(
               id: _uuid.v4(),
               personName: cleanName,
@@ -795,13 +1071,14 @@ class LedgerDao {
           );
 
       if (adjustAccountBalance && accountId != null) {
-        final account = await (db.select(db.accounts)
-              ..where((a) => a.id.equals(accountId)))
-            .getSingleOrNull();
+        final account = await (db.select(
+          db.accounts,
+        )..where((a) => a.id.equals(accountId))).getSingleOrNull();
         if (account != null) {
           final delta = direction == 'lent' ? -amountPaise : amountPaise;
-          await (db.update(db.accounts)..where((a) => a.id.equals(accountId)))
-              .write(
+          await (db.update(
+            db.accounts,
+          )..where((a) => a.id.equals(accountId))).write(
             AccountsCompanion(
               balancePaise: Value(account.balancePaise + delta),
               updatedAt: Value(now),
@@ -810,7 +1087,9 @@ class LedgerDao {
           );
         }
 
-        await db.into(db.transactions).insert(
+        await db
+            .into(db.transactions)
+            .insert(
               TransactionsCompanion.insert(
                 id: _uuid.v4(),
                 accountId: accountId,
@@ -835,13 +1114,14 @@ class LedgerDao {
   }) async {
     final now = DateTime.now();
     await db.transaction(() async {
-      final loan = await (db.select(db.friendLoans)
-            ..where((f) => f.id.equals(loanId)))
-          .getSingleOrNull();
+      final loan = await (db.select(
+        db.friendLoans,
+      )..where((f) => f.id.equals(loanId))).getSingleOrNull();
       if (loan == null || loan.isSettled || loan.isDeleted) return;
 
-      await (db.update(db.friendLoans)..where((f) => f.id.equals(loanId)))
-          .write(
+      await (db.update(
+        db.friendLoans,
+      )..where((f) => f.id.equals(loanId))).write(
         FriendLoansCompanion(
           isSettled: const Value(true),
           settledAt: Value(now),
@@ -850,15 +1130,17 @@ class LedgerDao {
         ),
       );
 
-      final account = await (db.select(db.accounts)
-            ..where((a) => a.id.equals(accountId)))
-          .getSingleOrNull();
+      final account = await (db.select(
+        db.accounts,
+      )..where((a) => a.id.equals(accountId))).getSingleOrNull();
       if (account != null) {
         // When a lent loan is returned, balance increases; when borrowed is repaid, balance decreases.
-        final delta =
-            loan.direction == 'lent' ? loan.amountPaise : -loan.amountPaise;
-        await (db.update(db.accounts)..where((a) => a.id.equals(accountId)))
-            .write(
+        final delta = loan.direction == 'lent'
+            ? loan.amountPaise
+            : -loan.amountPaise;
+        await (db.update(
+          db.accounts,
+        )..where((a) => a.id.equals(accountId))).write(
           AccountsCompanion(
             balancePaise: Value(account.balancePaise + delta),
             updatedAt: Value(now),
@@ -867,7 +1149,9 @@ class LedgerDao {
         );
       }
 
-      await db.into(db.transactions).insert(
+      await db
+          .into(db.transactions)
+          .insert(
             TransactionsCompanion.insert(
               id: _uuid.v4(),
               accountId: accountId,
@@ -894,6 +1178,70 @@ class LedgerDao {
     );
   }
 
+  Future<void> _queueMatch({
+    required String hash,
+    required String source,
+    required String type,
+    required int amountPaise,
+    required DateTime timestamp,
+    required String payee,
+  }) async {
+    await db
+        .into(db.unreadableSms)
+        .insert(
+          UnreadableSmsCompanion.insert(
+            id: 'review-$hash',
+            sender: 'REVIEW-$source',
+            body: '$type | $amountPaise paise | $payee',
+            receivedAt: timestamp,
+          ),
+          mode: InsertMode.insertOrIgnore,
+        );
+  }
+
+  Future<void> resolveCapture({
+    required String id,
+    required bool keep,
+    required String accountId,
+    required String type,
+    required int amountPaise,
+    required String payee,
+  }) async {
+    await db.transaction(() async {
+      final row = await (db.select(
+        db.unreadableSms,
+      )..where((r) => r.id.equals(id))).getSingleOrNull();
+      if (row == null ||
+          !id.startsWith('review-') ||
+          !row.sender.startsWith('REVIEW-') ||
+          row.status != 'pending') {
+        return;
+      }
+      if (keep) {
+        if (amountPaise <= 0 || !{'credit', 'debit'}.contains(type)) {
+          throw ArgumentError('Invalid reviewed payment');
+        }
+        final account =
+            await (db.select(db.accounts)..where(
+                  (a) =>
+                      a.id.equals(accountId) &
+                      a.isDeleted.equals(false) &
+                      a.isActive.equals(true),
+                ))
+                .getSingleOrNull();
+        if (account == null) throw StateError('Select an active account');
+        await addTransaction(
+          accountId: accountId,
+          type: type,
+          amountPaise: amountPaise,
+          payee: payee,
+          timestamp: row.receivedAt,
+        );
+      }
+      await updateUnreadableSmsStatus(id, keep ? 'resolved' : 'ignored');
+    });
+  }
+
   /// Atomically records a parsed SMS transaction, deduplicating by [dedupeHash],
   /// matching/updating the bank account, and auto-tagging via PayeeRules.
   /// Returns true if inserted, false if skipped as duplicate.
@@ -913,39 +1261,47 @@ class LedgerDao {
     final now = DateTime.now();
 
     return db.transaction(() async {
-      final existingTxn = await (db.select(db.transactions)
-            ..where((t) => t.dedupeHash.equals(dedupeHash)))
-          .getSingleOrNull();
+      final existingTxn = await (db.select(
+        db.transactions,
+      )..where((t) => t.dedupeHash.equals(dedupeHash))).getSingleOrNull();
       if (existingTxn != null) return false;
 
       // Cross-source dedupe: if GPay/UPI notification logged the same amount+type within +-3 min
       // with compatible payee, skip duplicate (prevents merging two distinct payees).
       final windowStart = timestamp.subtract(const Duration(minutes: 3));
       final windowEnd = timestamp.add(const Duration(minutes: 3));
-      final recentSame = await (db.select(db.transactions)
-            ..where(
-              (t) =>
-                  t.isDeleted.equals(false) &
-                  t.source.isIn(['gpay', 'upi_notif']) &
-                  t.type.equals(type) &
-                  t.amountPaise.equals(amountPaise) &
-                  t.timestamp.isBiggerOrEqualValue(windowStart) &
-                  t.timestamp.isSmallerOrEqualValue(windowEnd),
-            ))
-          .get();
+      final recentSame =
+          await (db.select(db.transactions)..where(
+                (t) =>
+                    t.isDeleted.equals(false) &
+                    t.source.isIn(['gpay', 'upi_notif']) &
+                    t.type.equals(type) &
+                    t.amountPaise.equals(amountPaise) &
+                    t.timestamp.isBiggerOrEqualValue(windowStart) &
+                    t.timestamp.isSmallerOrEqualValue(windowEnd),
+              ))
+              .get();
       if (_hasCrossSourceMatch(recentSame, payee, incomingUpiVpa: upiVpa)) {
+        await _queueMatch(
+          hash: dedupeHash,
+          source: 'sms',
+          type: type,
+          amountPaise: amountPaise,
+          timestamp: timestamp,
+          payee: payee,
+        );
         return false;
       }
 
       // Match account by last4 (and prefer bankName if multiple share last4)
-      final activeAccounts = await (db.select(db.accounts)
-            ..where(
-              (a) =>
-                  a.isDeleted.equals(false) &
-                  a.isActive.equals(true) &
-                  a.isCash.equals(false),
-            ))
-          .get();
+      final activeAccounts =
+          await (db.select(db.accounts)..where(
+                (a) =>
+                    a.isDeleted.equals(false) &
+                    a.isActive.equals(true) &
+                    a.isCash.equals(false),
+              ))
+              .get();
 
       Account? matchedAccount;
       if (last4 != null && last4.isNotEmpty) {
@@ -972,7 +1328,9 @@ class LedgerDao {
       late final String accountId;
       if (matchedAccount == null) {
         accountId = _uuid.v4();
-        await db.into(db.accounts).insert(
+        await db
+            .into(db.accounts)
+            .insert(
               AccountsCompanion.insert(
                 id: accountId,
                 name: bankName,
@@ -988,8 +1346,9 @@ class LedgerDao {
         final delta = type == 'debit' ? -amountPaise : amountPaise;
         final expectedBalance = matchedAccount.balancePaise + delta;
         final nextBalance = reportedBalancePaise ?? expectedBalance;
-        await (db.update(db.accounts)..where((a) => a.id.equals(accountId)))
-            .write(
+        await (db.update(
+          db.accounts,
+        )..where((a) => a.id.equals(accountId))).write(
           AccountsCompanion(
             balancePaise: Value(nextBalance),
             updatedAt: Value(now),
@@ -1001,7 +1360,9 @@ class LedgerDao {
         if (reportedBalancePaise != null && matchedAccount.balancePaise > 0) {
           final drift = reportedBalancePaise - expectedBalance;
           if (drift.abs() >= 100) {
-            await db.into(db.transactions).insert(
+            await db
+                .into(db.transactions)
+                .insert(
                   TransactionsCompanion.insert(
                     id: _uuid.v4(),
                     accountId: accountId,
@@ -1020,11 +1381,11 @@ class LedgerDao {
         }
       }
 
-      // Auto-tag & rename via PayeeRules (matching UPI VPA first, then payee text)
+      // Use verified exact keys for tagging only. Never overwrite the captured name.
       final matchedRule = isAtmWithdrawal
           ? null
           : await _findMatchingRule(payee: payee, upiVpa: upiVpa);
-      final effectivePayee = matchedRule?.displayName ?? payee.trim();
+      final effectivePayee = payee.trim();
       final resolved = isAtmWithdrawal
           ? (type: 'transfer', bucket: null)
           : await _resolveIncomingCreditAsFriendOrLoan(
@@ -1040,19 +1401,20 @@ class LedgerDao {
 
       // Move ATM cash withdrawal into Cash Wallet so it isn't double-counted
       if (isAtmWithdrawal) {
-        final cashWallet = await (db.select(db.accounts)
-              ..where(
-                (a) =>
-                    a.isDeleted.equals(false) &
-                    a.isActive.equals(true) &
-                    a.isCash.equals(true),
-              )
-              ..limit(1))
-            .getSingleOrNull();
+        final cashWallet =
+            await (db.select(db.accounts)
+                  ..where(
+                    (a) =>
+                        a.isDeleted.equals(false) &
+                        a.isActive.equals(true) &
+                        a.isCash.equals(true),
+                  )
+                  ..limit(1))
+                .getSingleOrNull();
         if (cashWallet != null) {
-          await (db.update(db.accounts)
-                ..where((a) => a.id.equals(cashWallet.id)))
-              .write(
+          await (db.update(
+            db.accounts,
+          )..where((a) => a.id.equals(cashWallet.id))).write(
             AccountsCompanion(
               balancePaise: Value(cashWallet.balancePaise + amountPaise),
               updatedAt: Value(now),
@@ -1063,13 +1425,18 @@ class LedgerDao {
       }
 
       // Link to active cycle if any
-      final activeCycle = await (db.select(db.salaryCycles)
-            ..where((c) => c.isDeleted.equals(false) & c.isActive.equals(true))
-            ..orderBy([(c) => OrderingTerm.desc(c.startDate)])
-            ..limit(1))
-          .getSingleOrNull();
+      final activeCycle =
+          await (db.select(db.salaryCycles)
+                ..where(
+                  (c) => c.isDeleted.equals(false) & c.isActive.equals(true),
+                )
+                ..orderBy([(c) => OrderingTerm.desc(c.startDate)])
+                ..limit(1))
+              .getSingleOrNull();
 
-      await db.into(db.transactions).insert(
+      await db
+          .into(db.transactions)
+          .insert(
             TransactionsCompanion.insert(
               id: _uuid.v4(),
               accountId: accountId,
@@ -1106,35 +1473,46 @@ class LedgerDao {
     final now = DateTime.now();
 
     return db.transaction(() async {
-      final existingTxn = await (db.select(db.transactions)
-            ..where((t) => t.dedupeHash.equals(dedupeHash)))
-          .getSingleOrNull();
+      final existingTxn = await (db.select(
+        db.transactions,
+      )..where((t) => t.dedupeHash.equals(dedupeHash))).getSingleOrNull();
       if (existingTxn != null) return false;
 
       // Cross-source dedupe: if Bank SMS (or earlier notif) already recorded same
       // amount+type+compatible payee within +-3 min, skip duplicate.
       final windowStart = timestamp.subtract(const Duration(minutes: 3));
       final windowEnd = timestamp.add(const Duration(minutes: 3));
-      final recentSms = await (db.select(db.transactions)
-            ..where(
-              (t) =>
-                  t.isDeleted.equals(false) &
-                  t.type.equals(type) &
-                  t.amountPaise.equals(amountPaise) &
-                  t.timestamp.isBiggerOrEqualValue(windowStart) &
-                  t.timestamp.isSmallerOrEqualValue(windowEnd),
-            ))
-          .get();
+      final recentSms =
+          await (db.select(db.transactions)..where(
+                (t) =>
+                    t.isDeleted.equals(false) &
+                    t.source.equals('sms') &
+                    t.type.equals(type) &
+                    t.amountPaise.equals(amountPaise) &
+                    t.timestamp.isBiggerOrEqualValue(windowStart) &
+                    t.timestamp.isSmallerOrEqualValue(windowEnd),
+              ))
+              .get();
       if (_hasCrossSourceMatch(recentSms, payee, incomingUpiVpa: upiVpa)) {
+        await _queueMatch(
+          hash: dedupeHash,
+          source: 'gpay',
+          type: type,
+          amountPaise: amountPaise,
+          timestamp: timestamp,
+          payee: payee,
+        );
         return false;
       }
 
-      final settings = await (db.select(db.userSettings)
-            ..where((s) => s.id.equals('default')))
-          .getSingleOrNull();
-      final accounts = await (db.select(db.accounts)
-            ..where((a) => a.isDeleted.equals(false) & a.isActive.equals(true)))
-          .get();
+      final settings = await (db.select(
+        db.userSettings,
+      )..where((s) => s.id.equals('default'))).getSingleOrNull();
+      final accounts =
+          await (db.select(db.accounts)..where(
+                (a) => a.isDeleted.equals(false) & a.isActive.equals(true),
+              ))
+              .get();
 
       Account? targetAccount;
       if (settings?.defaultUpiAccountId != null) {
@@ -1147,9 +1525,9 @@ class LedgerDao {
       if (targetAccount == null) return false;
 
       final delta = type == 'debit' ? -amountPaise : amountPaise;
-      await (db.update(db.accounts)
-            ..where((a) => a.id.equals(targetAccount!.id)))
-          .write(
+      await (db.update(
+        db.accounts,
+      )..where((a) => a.id.equals(targetAccount!.id))).write(
         AccountsCompanion(
           balancePaise: Value(targetAccount.balancePaise + delta),
           updatedAt: Value(now),
@@ -1158,7 +1536,7 @@ class LedgerDao {
       );
 
       final matchedRule = await _findMatchingRule(payee: payee, upiVpa: upiVpa);
-      final effectivePayee = matchedRule?.displayName ?? payee.trim();
+      final effectivePayee = payee.trim();
       final resolved = await _resolveIncomingCreditAsFriendOrLoan(
         type: type,
         amountPaise: amountPaise,
@@ -1168,13 +1546,18 @@ class LedgerDao {
         now: now,
       );
 
-      final activeCycle = await (db.select(db.salaryCycles)
-            ..where((c) => c.isDeleted.equals(false) & c.isActive.equals(true))
-            ..orderBy([(c) => OrderingTerm.desc(c.startDate)])
-            ..limit(1))
-          .getSingleOrNull();
+      final activeCycle =
+          await (db.select(db.salaryCycles)
+                ..where(
+                  (c) => c.isDeleted.equals(false) & c.isActive.equals(true),
+                )
+                ..orderBy([(c) => OrderingTerm.desc(c.startDate)])
+                ..limit(1))
+              .getSingleOrNull();
 
-      await db.into(db.transactions).insert(
+      await db
+          .into(db.transactions)
+          .insert(
             TransactionsCompanion.insert(
               id: _uuid.v4(),
               accountId: targetAccount.id,
@@ -1211,27 +1594,29 @@ class LedgerDao {
       return (type: type, bucket: ruleBucket);
     }
 
-    final pendingLoans = await (db.select(db.friendLoans)
-          ..where(
-            (f) =>
-                f.isDeleted.equals(false) &
-                f.isSettled.equals(false) &
-                f.direction.equals('lent') &
-                f.amountPaise.equals(amountPaise),
-          ))
-        .get();
+    final pendingLoans =
+        await (db.select(db.friendLoans)..where(
+              (f) =>
+                  f.isDeleted.equals(false) &
+                  f.isSettled.equals(false) &
+                  f.direction.equals('lent') &
+                  f.amountPaise.equals(amountPaise),
+            ))
+            .get();
 
     final rawLower = payee.trim().toLowerCase();
     final effLower = effectivePayee.trim().toLowerCase();
     for (final loan in pendingLoans) {
       final personLower = loan.personName.trim().toLowerCase();
       if (personLower.isEmpty) continue;
-      final nameMatches = rawLower.contains(personLower) ||
-          effLower.contains(personLower) ||
-          personLower.contains(effLower);
+      final nameMatches =
+          !_genericPayees.contains(rawLower) &&
+          rawLower == personLower &&
+          effLower == personLower;
       if (nameMatches) {
-        await (db.update(db.friendLoans)..where((f) => f.id.equals(loan.id)))
-            .write(
+        await (db.update(
+          db.friendLoans,
+        )..where((f) => f.id.equals(loan.id))).write(
           FriendLoansCompanion(
             isSettled: const Value(true),
             settledAt: Value(now),
@@ -1254,51 +1639,21 @@ class LedgerDao {
     required String payee,
     String? upiVpa,
   }) async {
-    final rules = await (db.select(db.payeeRules)
-          ..where((r) => r.isDeleted.equals(false)))
-        .get();
-    final vpaLower = upiVpa?.trim().toLowerCase();
-    final payeeLower = payee.trim().toLowerCase();
-
-    if (vpaLower != null && vpaLower.isNotEmpty) {
-      for (final rule in rules) {
-        if (vpaLower == rule.payeePattern ||
-            vpaLower.contains(rule.payeePattern)) {
-          return rule;
-        }
-      }
+    final vpa = upiVpa?.trim().toLowerCase() ?? '';
+    final name = payee.trim().toLowerCase();
+    final key = vpa.isNotEmpty ? vpa : name;
+    if (key.isEmpty || _genericPayees.contains(key)) return null;
+    final rows =
+        await (db.select(db.payeeRules)..where(
+              (r) => r.isDeleted.equals(false) & r.payeePattern.equals(key),
+            ))
+            .get();
+    if (rows.length != 1) return null;
+    final rule = rows.single;
+    if (vpa.isEmpty && rule.displayName.trim().toLowerCase() != name) {
+      return null;
     }
-    for (final rule in rules) {
-      if (payeeLower == rule.payeePattern ||
-          payeeLower.contains(rule.payeePattern)) {
-        return rule;
-      }
-    }
-
-    // Fuzzy token / Levenshtein edit-distance match (e.g. "Petroal Bunk" vs "Petrol Bunk")
-    final payeeTokens = _tokenizePayee(payeeLower);
-    for (final rule in rules) {
-      if (StringUtils.isFuzzyPayeeMatch(payeeLower, rule.payeePattern)) {
-        return rule;
-      }
-      final patternTokens = _tokenizePayee(rule.payeePattern);
-      if (payeeTokens.isEmpty || patternTokens.isEmpty) continue;
-      final overlap = payeeTokens.intersection(patternTokens).length;
-      final minLen = payeeTokens.length < patternTokens.length
-          ? payeeTokens.length
-          : patternTokens.length;
-      if (minLen > 0 && overlap / minLen >= 0.6) {
-        return rule;
-      }
-    }
-    return null;
-  }
-
-  Set<String> _tokenizePayee(String text) {
-    return text
-        .split(RegExp(r'[^a-z0-9]+'))
-        .where((t) => t.length >= 2)
-        .toSet();
+    return rule;
   }
 
   Future<void> _upsertPayeeRule({
@@ -1309,15 +1664,17 @@ class LedgerDao {
     required DateTime now,
   }) async {
     final pattern = patternKey.trim().toLowerCase();
-    final existing = await (db.select(db.payeeRules)
-          ..where(
-            (r) => r.payeePattern.equals(pattern) & r.isDeleted.equals(false),
-          ))
-        .getSingleOrNull();
+    if (_genericPayees.contains(pattern)) return;
+    final existing =
+        await (db.select(db.payeeRules)..where(
+              (r) => r.payeePattern.equals(pattern) & r.isDeleted.equals(false),
+            ))
+            .getSingleOrNull();
 
     if (existing != null) {
-      await (db.update(db.payeeRules)..where((r) => r.id.equals(existing.id)))
-          .write(
+      await (db.update(
+        db.payeeRules,
+      )..where((r) => r.id.equals(existing.id))).write(
         PayeeRulesCompanion(
           displayName: Value(displayName.trim()),
           categoryId: Value(categoryId),
@@ -1327,7 +1684,9 @@ class LedgerDao {
         ),
       );
     } else {
-      await db.into(db.payeeRules).insert(
+      await db
+          .into(db.payeeRules)
+          .insert(
             PayeeRulesCompanion.insert(
               id: _uuid.v4(),
               payeePattern: pattern,
@@ -1341,30 +1700,56 @@ class LedgerDao {
   }
 
   Future<UnsyncedBundle> getUnsyncedBundle() async {
-    final settings = await (db.select(db.userSettings)
-          ..where((s) => s.id.equals('default') & s.isSynced.equals(false)))
-        .getSingleOrNull();
-    final accounts = await (db.select(db.accounts)
-          ..where((a) => a.isSynced.equals(false)))
-        .get();
-    final cycles = await (db.select(db.salaryCycles)
-          ..where((c) => c.isSynced.equals(false)))
-        .get();
-    final rules = await (db.select(db.payeeRules)
-          ..where((r) => r.isSynced.equals(false)))
-        .get();
-    final txns = await (db.select(db.transactions)
-          ..where((t) => t.isSynced.equals(false)))
-        .get();
-    final bills = await (db.select(db.recurringBills)
-          ..where((b) => b.isSynced.equals(false)))
-        .get();
-    final loans = await (db.select(db.friendLoans)
-          ..where((f) => f.isSynced.equals(false)))
-        .get();
-    final customCategories = await (db.select(db.categories)
-          ..where((c) => c.isSystem.equals(false) & c.isSynced.equals(false)))
-        .get();
+    final settings =
+        await (db.select(db.userSettings)
+              ..where((s) => s.id.equals('default') & s.isSynced.equals(false)))
+            .getSingleOrNull();
+    final accounts = await (db.select(
+      db.accounts,
+    )..where((a) => a.isSynced.equals(false))).get();
+    final cycles = await (db.select(
+      db.salaryCycles,
+    )..where((c) => c.isSynced.equals(false))).get();
+    final rules = await (db.select(
+      db.payeeRules,
+    )..where((r) => r.isSynced.equals(false))).get();
+    final txns = await (db.select(
+      db.transactions,
+    )..where((t) => t.isSynced.equals(false))).get();
+    final bills = await (db.select(
+      db.recurringBills,
+    )..where((b) => b.isSynced.equals(false))).get();
+    final loans = await (db.select(
+      db.friendLoans,
+    )..where((f) => f.isSynced.equals(false))).get();
+    final customCategories = await (db.select(
+      db.categories,
+    )..where((c) => c.isSystem.equals(false) & c.isSynced.equals(false))).get();
+
+    final referencedCatIds = <String>{
+      for (final t in txns)
+        if (t.categoryId != null && t.categoryId!.isNotEmpty) t.categoryId!,
+      for (final r in rules)
+        if (r.categoryId != null && r.categoryId!.isNotEmpty) r.categoryId!,
+    };
+
+    final categoriesById = <String, Category>{
+      for (final c in customCategories) c.id: c,
+    };
+    final missingCategoryIds = <String>[];
+    if (referencedCatIds.isNotEmpty) {
+      final referencedRows = await (db.select(
+        db.categories,
+      )..where((c) => c.id.isIn(referencedCatIds.toList()))).get();
+      for (final c in referencedRows) {
+        categoriesById.putIfAbsent(c.id, () => c);
+      }
+      for (final id in referencedCatIds) {
+        if (!categoriesById.containsKey(id)) {
+          missingCategoryIds.add(id);
+        }
+      }
+    }
 
     return UnsyncedBundle(
       userSettings: settings,
@@ -1374,7 +1759,8 @@ class LedgerDao {
       transactions: txns,
       bills: bills,
       friendLoans: loans,
-      categories: customCategories,
+      categories: categoriesById.values.toList(),
+      missingCategoryIds: missingCategoryIds,
     );
   }
 
@@ -1558,6 +1944,15 @@ class LedgerDao {
         final existing = await (db.select(
           db.transactions,
         )..where((t) => t.id.equals(txn.id.value))).getSingleOrNull();
+        if (existing != null &&
+            !existing.isSynced &&
+            !txn.updatedAt.value.isBefore(existing.updatedAt) &&
+            existing.copyWithCompanion(txn).copyWith(isSynced: false) !=
+                existing) {
+          throw StateError(
+            'Conflicting local and remote transaction. Review both.',
+          );
+        }
         if (existing == null ||
             (txn.updatedAt.value.isAfter(existing.updatedAt) ||
                 (existing.isSynced &&
@@ -1607,6 +2002,7 @@ class UnsyncedBundle {
   final List<RecurringBill> bills;
   final List<FriendLoan> friendLoans;
   final List<Category> categories;
+  final List<String> missingCategoryIds;
 
   const UnsyncedBundle({
     this.userSettings,
@@ -1617,6 +2013,7 @@ class UnsyncedBundle {
     required this.bills,
     this.friendLoans = const [],
     this.categories = const [],
+    this.missingCategoryIds = const [],
   });
 
   int get totalCount =>

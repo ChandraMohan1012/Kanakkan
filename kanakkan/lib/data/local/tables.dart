@@ -36,6 +36,7 @@ class SalaryCycles extends Table {
 class Categories extends Table {
   TextColumn get id => text()();
   TextColumn get name => text()();
+
   /// 'need', 'want', or 'saving'
   TextColumn get bucket => text()();
   TextColumn get iconName => text().withDefault(const Constant('category'))();
@@ -53,8 +54,7 @@ class PayeeRules extends Table {
   TextColumn get id => text()();
   TextColumn get payeePattern => text()();
   TextColumn get displayName => text()();
-  TextColumn get categoryId =>
-      text().nullable().references(Categories, #id)();
+  TextColumn get categoryId => text().nullable().references(Categories, #id)();
   TextColumn get bucket => text()();
   DateTimeColumn get updatedAt => dateTime().withDefault(currentDateAndTime)();
   BoolColumn get isSynced => boolean().withDefault(const Constant(false))();
@@ -71,16 +71,17 @@ class PayeeRules extends Table {
 class Transactions extends Table {
   TextColumn get id => text()();
   TextColumn get accountId => text().references(Accounts, #id)();
-  TextColumn get cycleId =>
-      text().nullable().references(SalaryCycles, #id)();
+  TextColumn get cycleId => text().nullable().references(SalaryCycles, #id)();
+
   /// 'debit', 'credit', or 'transfer'
   TextColumn get type => text()();
   IntColumn get amountPaise => integer()();
   TextColumn get payee => text()();
-  TextColumn get categoryId =>
-      text().nullable().references(Categories, #id)();
+  TextColumn get categoryId => text().nullable().references(Categories, #id)();
+
   /// 'need', 'want', 'saving', or null when untagged
   TextColumn get bucket => text().nullable()();
+
   /// 'sms', 'gpay', or 'manual'
   TextColumn get source => text()();
   TextColumn get note => text().nullable()();
@@ -101,6 +102,7 @@ class RecurringBills extends Table {
   TextColumn get id => text()();
   TextColumn get title => text()();
   IntColumn get expectedAmountPaise => integer()();
+
   /// 'weekly', 'monthly', or 'yearly'
   TextColumn get cadence => text()();
   DateTimeColumn get nextDueDate => dateTime()();
@@ -134,6 +136,7 @@ class UnreadableSms extends Table {
   TextColumn get sender => text()();
   TextColumn get body => text()();
   DateTimeColumn get receivedAt => dateTime()();
+
   /// 'pending', 'resolved', or 'ignored'
   TextColumn get status => text().withDefault(const Constant('pending'))();
 
@@ -145,6 +148,7 @@ class UnreadableSms extends Table {
 class FriendLoans extends Table {
   TextColumn get id => text()();
   TextColumn get personName => text()();
+
   /// 'lent' (they owe user) or 'borrowed' (user owes them)
   TextColumn get direction => text()();
   IntColumn get amountPaise => integer()();
@@ -159,4 +163,20 @@ class FriendLoans extends Table {
 
   @override
   Set<Column> get primaryKey => {id};
+}
+
+@DataClassName('LocalPerson')
+class People extends Table {
+  TextColumn get id => text()();
+  TextColumn get displayName => text()();
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+@DataClassName('LocalAlias')
+class PersonAliases extends Table {
+  TextColumn get aliasKey => text()();
+  TextColumn get personId => text().references(People, #id)();
+  @override
+  Set<Column> get primaryKey => {aliasKey};
 }

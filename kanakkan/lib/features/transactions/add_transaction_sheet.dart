@@ -67,15 +67,16 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
     return '$d/$m/${dt.year}';
   }
 
-  String _formatTime(DateTime dt) {
-    final h = dt.hour.toString().padLeft(2, '0');
-    final min = dt.minute.toString().padLeft(2, '0');
-    return '$h:$min';
+  String _clock(int hour, int minute) {
+    final h = hour % 12 == 0 ? 12 : hour % 12;
+    return "$h:${minute.toString().padLeft(2, '0')} ${hour < 12 ? 'AM' : 'PM'}";
   }
 
+  String _formatTime(DateTime dt) => _clock(dt.hour, dt.minute);
+
   DateTime? _parseDate(String raw) {
-    final match =
-        RegExp(r'^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$').firstMatch(raw.trim());
+    final match = RegExp(r'^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$')
+        .firstMatch(raw.trim());
     if (match == null) return null;
     final day = int.tryParse(match.group(1)!);
     final month = int.tryParse(match.group(2)!);
@@ -89,8 +90,8 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
 
   ({int hour, int minute})? _parseTime(String raw) {
     final clean = raw.trim().toUpperCase();
-    final match =
-        RegExp(r'^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$').firstMatch(clean);
+    final match = RegExp(r'^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$')
+        .firstMatch(clean);
     if (match == null) return null;
     var hour = int.tryParse(match.group(1)!);
     final minute = int.tryParse(match.group(2)!);
@@ -132,15 +133,22 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
     final parsed = _parseTime(_timeController.text);
     final now = TimeOfDay.now();
     final picked = await showTimePicker(
+      builder: (ctx, child) => Localizations.override(
+        context: ctx,
+        locale: const Locale('en', 'US'),
+        child: MediaQuery(
+          data: MediaQuery.of(ctx).copyWith(alwaysUse24HourFormat: false),
+          child: child!,
+        ),
+      ),
       context: context,
       initialTime: parsed != null
           ? TimeOfDay(hour: parsed.hour, minute: parsed.minute)
           : now,
     );
     if (picked != null) {
-      final h = picked.hour.toString().padLeft(2, '0');
-      final m = picked.minute.toString().padLeft(2, '0');
-      _timeController.text = '$h:$m';
+      if (!mounted) return;
+      _timeController.text = _clock(picked.hour, picked.minute);
     }
   }
 
@@ -150,7 +158,9 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
     if (accounts.isEmpty) return;
 
     final accountId = _selectedAccountId ?? accounts.first.id;
-    final amountPaise = CurrencyUtils.parseRupeesToPaise(_amountController.text);
+    final amountPaise = CurrencyUtils.parseRupeesToPaise(
+      _amountController.text,
+    );
     if (amountPaise <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Enter an amount greater than 0')),
@@ -218,9 +228,8 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not save entry: $e')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Could not save entry: $e')));
       }
     } finally {
       if (mounted) setState(() => _isSaving = false);
@@ -275,7 +284,11 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                   children: [
                     for (final (kind, label, icon) in const [
                       (_EntryKind.spend, 'Spend', Icons.arrow_upward_rounded),
-                      (_EntryKind.income, 'Income', Icons.arrow_downward_rounded),
+                      (
+                        _EntryKind.income,
+                        'Income',
+                        Icons.arrow_downward_rounded,
+                      ),
                       (_EntryKind.salary, 'Salary', Icons.payments_outlined),
                       (_EntryKind.friend, 'Friend', Icons.handshake_outlined),
                     ])
@@ -283,11 +296,7 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                         padding: const EdgeInsets.only(right: 8),
                         child: ChoiceChip(
                           avatar: Icon(icon, size: 16),
-                          label: Text(
-                            label,
-                            maxLines: 1,
-                            softWrap: false,
-                          ),
+                          label: Text(label, maxLines: 1, softWrap: false),
                           showCheckmark: false,
                           selected: _kind == kind,
                           onSelected: (_) {
@@ -309,8 +318,9 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
               TextFormField(
                 controller: _amountController,
                 autofocus: true,
-                keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
                 decoration: const InputDecoration(
                   labelText: 'Amount',
                   prefixText: '₹ ',
@@ -360,7 +370,9 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                         (a) => DropdownMenuItem(
                           value: a.id,
                           child: Text(
-                            a.last4 != null ? '${a.name} (••${a.last4})' : a.name,
+                            a.last4 != null
+                                ? '${a.name} (••${a.last4})'
+                                : a.name,
                           ),
                         ),
                       )
@@ -380,7 +392,10 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                         labelText: 'Date',
                         hintText: 'DD/MM/YYYY',
                         suffixIcon: IconButton(
-                          icon: const Icon(Icons.calendar_today_rounded, size: 18),
+                          icon: const Icon(
+                            Icons.calendar_today_rounded,
+                            size: 18,
+                          ),
                           onPressed: _pickDate,
                           tooltip: 'Pick date',
                         ),
@@ -398,10 +413,11 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                     flex: 2,
                     child: TextFormField(
                       controller: _timeController,
-                      keyboardType: TextInputType.datetime,
+                      readOnly: true,
+                      onTap: _pickTime,
                       decoration: InputDecoration(
                         labelText: 'Time',
-                        hintText: 'HH:MM',
+                        hintText: '5:30 PM',
                         suffixIcon: IconButton(
                           icon: const Icon(Icons.schedule_rounded, size: 18),
                           onPressed: _pickTime,
@@ -410,7 +426,7 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                       ),
                       validator: (v) {
                         if (v == null || _parseTime(v) == null) {
-                          return 'Use HH:MM';
+                          return 'Use 5:30 PM';
                         }
                         return null;
                       },
@@ -449,10 +465,7 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
               ],
               if (_kind == _EntryKind.spend) ...[
                 const SizedBox(height: 14),
-                Text(
-                  'Bucket',
-                  style: theme.textTheme.labelLarge,
-                ),
+                Text('Bucket', style: theme.textTheme.labelLarge),
                 const SizedBox(height: 6),
                 Row(
                   children: [
@@ -504,7 +517,8 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                       setState(() => _savePayeeRule = val ?? true),
                 ),
               ],
-              if (_kind == _EntryKind.income && filteredCategories.isNotEmpty) ...[
+              if (_kind == _EntryKind.income &&
+                  filteredCategories.isNotEmpty) ...[
                 const SizedBox(height: 14),
                 Text('Income Category', style: theme.textTheme.labelLarge),
                 const SizedBox(height: 8),
@@ -529,9 +543,7 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
               const SizedBox(height: 8),
               TextFormField(
                 controller: _noteController,
-                decoration: const InputDecoration(
-                  labelText: 'Note (optional)',
-                ),
+                decoration: const InputDecoration(labelText: 'Note (optional)'),
               ),
               const SizedBox(height: 16),
               FilledButton(

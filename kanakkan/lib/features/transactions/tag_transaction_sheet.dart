@@ -31,10 +31,12 @@ class TagTransactionSheet extends ConsumerStatefulWidget {
 
 class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
   late final TextEditingController _nameController;
+  late final TextEditingController _amountController;
   late String _bucket;
   late String _accountId;
   String? _categoryId;
-  bool _rememberRule = true;
+  String? _amountError;
+  bool _rememberRule = false;
   bool _isBusy = false;
 
   @override
@@ -42,6 +44,12 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
     super.initState();
     FeatureUsageTracker.instance.record('tag_sheet');
     _nameController = TextEditingController(text: widget.transaction.payee);
+    final paise = widget.transaction.amountPaise;
+    _amountController = TextEditingController(
+      text: paise % 100 == 0
+          ? (paise ~/ 100).toString()
+          : (paise / 100.0).toStringAsFixed(2),
+    );
     _bucket = widget.transaction.bucket ?? 'need';
     _accountId = widget.transaction.accountId;
     _categoryId = widget.transaction.categoryId;
@@ -50,11 +58,26 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
   @override
   void dispose() {
     _nameController.dispose();
+    _amountController.dispose();
     super.dispose();
   }
 
   Future<void> _saveTag() async {
-    setState(() => _isBusy = true);
+    if (_isBusy) return;
+    final parsedPaise = CurrencyUtils.parseRupeesToPaise(
+      _amountController.text,
+    );
+    if (parsedPaise <= 0) {
+      setState(() {
+        _amountError = 'Enter an amount greater than ₹0';
+      });
+      return;
+    }
+
+    setState(() {
+      _amountError = null;
+      _isBusy = true;
+    });
     try {
       final displayName = _nameController.text.trim().isEmpty
           ? widget.transaction.payee
@@ -63,14 +86,19 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
           ? widget.transaction.upiVpa!
           : widget.transaction.payee;
 
-      await ref.read(ledgerDaoProvider).updateTransactionTag(
+      await ref
+          .read(ledgerDaoProvider)
+          .updateTransactionTag(
             transactionId: widget.transaction.id,
             bucket: _bucket,
             categoryId: _categoryId,
             payeeName: displayName,
-            rulePattern: ruleKey,
+            rulePattern: widget.transaction.upiVpa?.trim().isNotEmpty == true
+                ? ruleKey
+                : displayName,
             savePayeeRule: _rememberRule,
             accountId: _accountId,
+            amountPaise: parsedPaise,
           );
       if (mounted) Navigator.of(context).pop();
     } finally {
@@ -109,7 +137,9 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
 
     setState(() => _isBusy = true);
     try {
-      await ref.read(ledgerDaoProvider).softDeleteTransaction(
+      await ref
+          .read(ledgerDaoProvider)
+          .softDeleteTransaction(
             widget.transaction.id,
             reverseBalance: choice == 'refund',
           );
@@ -122,19 +152,24 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
   Future<void> _mergeWithExisting() async {
     FeatureUsageTracker.instance.record('merge_txn');
     final allTxns = ref.read(allTransactionsProvider).asData?.value ?? const [];
-    final candidates = allTxns
-        .where(
-          (t) =>
-              t.id != widget.transaction.id &&
-              t.type == widget.transaction.type,
-        )
-        .toList()
-      ..sort((a, b) {
-        final aMatch = a.amountPaise == widget.transaction.amountPaise ? 0 : 1;
-        final bMatch = b.amountPaise == widget.transaction.amountPaise ? 0 : 1;
-        if (aMatch != bMatch) return aMatch.compareTo(bMatch);
-        return b.timestamp.compareTo(a.timestamp);
-      });
+    final candidates =
+        allTxns
+            .where(
+              (t) =>
+                  t.id != widget.transaction.id &&
+                  t.type == widget.transaction.type,
+            )
+            .toList()
+          ..sort((a, b) {
+            final aMatch = a.amountPaise == widget.transaction.amountPaise
+                ? 0
+                : 1;
+            final bMatch = b.amountPaise == widget.transaction.amountPaise
+                ? 0
+                : 1;
+            if (aMatch != bMatch) return aMatch.compareTo(bMatch);
+            return b.timestamp.compareTo(a.timestamp);
+          });
 
     if (candidates.isEmpty) {
       if (mounted) {
@@ -192,7 +227,9 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
 
     setState(() => _isBusy = true);
     try {
-      await ref.read(ledgerDaoProvider).mergeDuplicateTransaction(
+      await ref
+          .read(ledgerDaoProvider)
+          .mergeDuplicateTransaction(
             duplicateTxnId: widget.transaction.id,
             targetTxnId: chosen.id,
           );
@@ -212,10 +249,11 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
     FeatureUsageTracker.instance.record('group_split');
     final allTxns = ref.read(allTransactionsProvider).asData?.value ?? const [];
     final accounts = ref.read(accountsProvider).asData?.value ?? const [];
-    final creditCandidates = allTxns
-        .where((t) => t.id != widget.transaction.id && t.type == 'credit')
-        .toList()
-      ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    final creditCandidates =
+        allTxns
+            .where((t) => t.id != widget.transaction.id && t.type == 'credit')
+            .toList()
+          ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
 
     final selectedIds = <String>{};
     final cashCtrl = TextEditingController();
@@ -239,8 +277,10 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
           }
           final cashPaise = CurrencyUtils.parseRupeesToPaise(cashCtrl.text);
           final netPaise =
-              (widget.transaction.amountPaise - creditSum - cashPaise)
-                  .clamp(0, widget.transaction.amountPaise);
+              (widget.transaction.amountPaise - creditSum - cashPaise).clamp(
+                0,
+                widget.transaction.amountPaise,
+              );
 
           return AlertDialog(
             title: const Text('Friend Paid Back / Split'),
@@ -254,15 +294,16 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
                     Text(
                       'Original: ${CurrencyUtils.formatPaise(widget.transaction.amountPaise, showDecimals: true)}  →  Your Share: ${CurrencyUtils.formatPaise(netPaise, showDecimals: true)}',
                       style: Theme.of(ctx).textTheme.labelLarge?.copyWith(
-                            fontWeight: FontWeight.w700,
-                            color: Theme.of(ctx).colorScheme.primary,
-                          ),
+                        fontWeight: FontWeight.w700,
+                        color: Theme.of(ctx).colorScheme.primary,
+                      ),
                     ),
                     const SizedBox(height: 12),
                     TextField(
                       controller: cashCtrl,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
                       decoration: const InputDecoration(
                         labelText: 'Cash received from friends (optional)',
                         hintText: '0',
@@ -358,7 +399,9 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
 
     setState(() => _isBusy = true);
     try {
-      await ref.read(ledgerDaoProvider).applyGroupSplit(
+      await ref
+          .read(ledgerDaoProvider)
+          .applyGroupSplit(
             spendTxnId: widget.transaction.id,
             creditTxnIds: selectedIds.toList(),
             cashAmountPaise: cashPaise,
@@ -449,6 +492,24 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
                 hintText: 'e.g., Bus, Chai, Rent',
               ),
             ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _amountController,
+              enabled: !_isBusy,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: InputDecoration(
+                labelText: 'Amount',
+                prefixText: '₹ ',
+                errorText: _amountError,
+              ),
+              onChanged: (_) {
+                if (_amountError != null) {
+                  setState(() => _amountError = null);
+                }
+              },
+            ),
             if (accounts.isNotEmpty) ...[
               const SizedBox(height: 12),
               DropdownButtonFormField<String>(
@@ -460,10 +521,7 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
                 ),
                 items: [
                   for (final a in accounts)
-                    DropdownMenuItem(
-                      value: a.id,
-                      child: Text(a.name),
-                    ),
+                    DropdownMenuItem(value: a.id, child: Text(a.name)),
                 ],
                 onChanged: _isBusy
                     ? null
@@ -527,11 +585,10 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
               contentPadding: EdgeInsets.zero,
               title: Text(
                 vpa != null && vpa.isNotEmpty
-                    ? 'Always auto-tag UPI ID "$vpa"'
-                    : 'Always auto-tag "${widget.transaction.payee}"',
+                    ? 'Remember category for UPI ID "$vpa"'
+                    : 'Remember category for the saved name',
               ),
-              onChanged: (val) =>
-                  setState(() => _rememberRule = val ?? true),
+              onChanged: (val) => setState(() => _rememberRule = val ?? false),
             ),
             const SizedBox(height: 10),
             FilledButton(

@@ -17,6 +17,11 @@ final ledgerDaoProvider = Provider<LedgerDao>((ref) {
   return LedgerDao(ref.watch(databaseProvider));
 });
 
+final personLinksProvider =
+    StreamProvider<Map<String, ({String id, String label})>>((ref) {
+      return ref.watch(ledgerDaoProvider).watchLinks();
+    });
+
 final userSettingsProvider = StreamProvider<UserSetting?>((ref) {
   return ref.watch(ledgerDaoProvider).watchSettings();
 });
@@ -79,10 +84,13 @@ final cycleSummaryProvider = Provider<CycleSummary?>((ref) {
   final cycle = ref.watch(activeCycleProvider).asData?.value;
   if (cycle == null) return null;
 
-  final transactions =
-      ref.watch(allTransactionsProvider).asData?.value ?? const [];
-  final bills = ref.watch(recurringBillsProvider).asData?.value ?? const [];
-  final totalBalancePaise = ref.watch(totalBalancePaiseProvider);
+  final transactions = ref.watch(allTransactionsProvider).asData?.value;
+  final bills = ref.watch(recurringBillsProvider).asData?.value;
+  final accounts = ref.watch(accountsProvider).asData?.value;
+  if (transactions == null || bills == null || accounts == null) return null;
+  final totalBalancePaise = accounts
+      .where((a) => a.isActive && !a.isDeleted)
+      .fold<int>(0, (sum, a) => sum + a.balancePaise);
 
   return CycleAnalytics.computeCycleSummary(
     cycle: cycle,

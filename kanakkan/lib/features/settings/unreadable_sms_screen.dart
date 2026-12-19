@@ -35,6 +35,22 @@ class UnreadableSmsScreen extends ConsumerWidget {
               itemCount: items.length,
               itemBuilder: (context, index) {
                 final sms = items[index];
+                final isReview =
+                    sms.id.startsWith('review-') &&
+                    sms.sender.startsWith('REVIEW-');
+                final accounts =
+                    ref.watch(accountsProvider).asData?.value ?? const [];
+                final parts = sms.body.split(' | ');
+                final revType = parts.isNotEmpty ? parts[0].trim() : 'debit';
+                final revPaise = parts.length > 1
+                    ? int.tryParse(
+                            parts[1].replaceAll(RegExp(r'[^0-9]'), ''),
+                          ) ??
+                          0
+                    : 0;
+                final revPayee = parts.length > 2
+                    ? parts.sublist(2).join(' | ').trim()
+                    : 'Unknown';
                 return Card(
                   margin: const EdgeInsets.only(bottom: 12),
                   child: Padding(
@@ -46,8 +62,10 @@ class UnreadableSmsScreen extends ConsumerWidget {
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             Text(
-                              sms.sender,
-                              style: const TextStyle(fontWeight: FontWeight.w700),
+                              isReview ? 'Possible duplicate' : sms.sender,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                             Text(
                               fmt.format(sms.receivedAt),
@@ -64,21 +82,91 @@ class UnreadableSmsScreen extends ConsumerWidget {
                           mainAxisAlignment: MainAxisAlignment.end,
                           children: [
                             TextButton(
-                              onPressed: () => ref
-                                  .read(ledgerDaoProvider)
-                                  .updateUnreadableSmsStatus(sms.id, 'ignored'),
+                              onPressed: () {
+                                final dao = ref.read(ledgerDaoProvider);
+                                if (isReview) {
+                                  dao.resolveCapture(
+                                    id: sms.id,
+                                    keep: false,
+                                    accountId: '',
+                                    type: revType,
+                                    amountPaise: revPaise,
+                                    payee: revPayee,
+                                  );
+                                } else {
+                                  dao.updateUnreadableSmsStatus(
+                                    sms.id,
+                                    'ignored',
+                                  );
+                                }
+                              },
                               child: const Text('Dismiss'),
                             ),
                             const SizedBox(width: 8),
                             FilledButton.tonal(
                               onPressed: () async {
-                                await AddTransactionSheet.show(context);
-                                await ref
-                                    .read(ledgerDaoProvider)
-                                    .updateUnreadableSmsStatus(
-                                        sms.id, 'resolved');
+                                final dao = ref.read(ledgerDaoProvider);
+                                if (isReview) {
+                                  if (accounts.isEmpty) return;
+                                  var selectedId = accounts.first.id;
+                                  final confirmed = await showDialog<bool>(
+                                    context: context,
+                                    builder: (ctx) => StatefulBuilder(
+                                      builder: (ctx, setDlg) => AlertDialog(
+                                        title: const Text('Record Payment?'),
+                                        content:
+                                            DropdownButtonFormField<String>(
+                                              initialValue: selectedId,
+                                              decoration: const InputDecoration(
+                                                labelText: 'Account',
+                                              ),
+                                              items: [
+                                                for (final a in accounts)
+                                                  DropdownMenuItem(
+                                                    value: a.id,
+                                                    child: Text(a.name),
+                                                  ),
+                                              ],
+                                              onChanged: (v) {
+                                                if (v != null) {
+                                                  setDlg(() => selectedId = v);
+                                                }
+                                              },
+                                            ),
+                                        actions: [
+                                          TextButton(
+                                            onPressed: () =>
+                                                Navigator.of(ctx).pop(false),
+                                            child: const Text('Cancel'),
+                                          ),
+                                          FilledButton(
+                                            onPressed: () =>
+                                                Navigator.of(ctx).pop(true),
+                                            child: const Text('Keep'),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  );
+                                  if (confirmed == true) {
+                                    await dao.resolveCapture(
+                                      id: sms.id,
+                                      keep: true,
+                                      accountId: selectedId,
+                                      type: revType,
+                                      amountPaise: revPaise,
+                                      payee: revPayee,
+                                    );
+                                  }
+                                } else {
+                                  await AddTransactionSheet.show(context);
+                                  await dao.updateUnreadableSmsStatus(
+                                    sms.id,
+                                    'resolved',
+                                  );
+                                }
                               },
-                              child: const Text('Log Manually'),
+                              child: Text(isReview ? 'Keep' : 'Log Manually'),
                             ),
                           ],
                         ),

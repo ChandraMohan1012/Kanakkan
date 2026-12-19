@@ -3,13 +3,18 @@ import 'dart:io';
 
 import 'core/device_lock.dart';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/date_symbol_data_local.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'core/theme/app_theme.dart';
 import 'core/widgets/skeleton_widgets.dart';
+import 'data/remote/error_reporter.dart';
+import 'data/remote/feature_usage_tracker.dart';
 import 'data/remote/supabase_sync_service.dart';
+import 'data/remote/sync_http_client.dart';
 import 'features/onboarding/onboarding_screen.dart';
 import 'features/shell/app_shell.dart';
 import 'features/splash/kanakkan_splash_screen.dart';
@@ -18,11 +23,25 @@ import 'providers/theme_provider.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  FlutterError.onError = (details) {
+    ErrorReporter.recordError(
+      details.exception,
+      details.stack,
+      operation: 'flutter_error',
+    );
+    FlutterError.presentError(details);
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    ErrorReporter.recordError(error, stack, operation: 'platform_error');
+    return true;
+  };
+  await initializeDateFormatting('en_IN');
   if (SupabaseSyncService.supabaseUrl.isNotEmpty &&
       SupabaseSyncService.supabaseAnonKey.isNotEmpty) {
     await Supabase.initialize(
       url: SupabaseSyncService.supabaseUrl,
       publishableKey: SupabaseSyncService.supabaseAnonKey,
+      httpClient: BoundedHttpClient(),
     );
   }
   runApp(
@@ -78,6 +97,7 @@ class _AppGateState extends ConsumerState<AppGate> {
     if (sync.isConfigured) {
       _authSub = Supabase.instance.client.auth.onAuthStateChange.listen((data) {
         if (data.event == AuthChangeEvent.signedIn) {
+          FeatureUsageTracker.instance.setActiveUser(data.session?.user.id);
           if (mounted) {
             Navigator.of(
               context,

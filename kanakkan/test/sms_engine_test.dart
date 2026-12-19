@@ -248,7 +248,7 @@ void main() {
     );
     expect(gpayDup, false);
 
-    // Next day GPay-only notification (no SMS) auto-renames to "Bus" and tags 'need'
+    // Next day GPay-only notification (no SMS) tags 'need' while preserving captured identity
     final gpayOnly = await bridge.processIncomingUpiNotification(
       RawUpiNotification(
         packageName: 'com.google.android.apps.nbu.paisa.user',
@@ -261,7 +261,7 @@ void main() {
 
     txns = await dao.watchAllTransactions().first;
     expect(txns.length, 2);
-    expect(txns.first.payee, 'Bus');
+    expect(txns.first.payee, 'q987654@ybl');
     expect(txns.first.bucket, 'need');
     expect(txns.first.source, 'gpay');
 

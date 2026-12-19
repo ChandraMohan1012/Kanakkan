@@ -22,13 +22,15 @@ part 'app_database.g.dart';
     UserSettings,
     UnreadableSms,
     FriendLoans,
+    People,
+    PersonAliases,
   ],
 )
 class AppDatabase extends _$AppDatabase {
   AppDatabase([QueryExecutor? e]) : super(e ?? _openConnection());
 
   @override
-  int get schemaVersion => 4;
+  int get schemaVersion => 5;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -48,9 +50,19 @@ class AppDatabase extends _$AppDatabase {
       if (from < 4) {
         await m.addColumn(userSettings, userSettings.trackingStartAt);
       }
+      if (from < 5) {
+        await m.createTable(people);
+        await m.createTable(personAliases);
+      }
     },
     beforeOpen: (details) async {
       await customStatement('PRAGMA foreign_keys = ON');
+      await customStatement('''
+        CREATE TABLE IF NOT EXISTS ledger_pull_cursor (
+          scope TEXT PRIMARY KEY,
+          rev INTEGER NOT NULL
+        )
+      ''');
     },
   );
 

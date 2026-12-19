@@ -57,12 +57,15 @@ class RawUpiNotification {
 }
 
 class SmsBridgeService {
-  static const MethodChannel _methodChannel =
-      MethodChannel('com.kanakkan/sms_methods');
-  static const EventChannel _eventChannel =
-      EventChannel('com.kanakkan/sms_stream');
-  static const EventChannel _upiNotifChannel =
-      EventChannel('com.kanakkan/upi_notif_stream');
+  static const MethodChannel _methodChannel = MethodChannel(
+    'com.kanakkan/sms_methods',
+  );
+  static const EventChannel _eventChannel = EventChannel(
+    'com.kanakkan/sms_stream',
+  );
+  static const EventChannel _upiNotifChannel = EventChannel(
+    'com.kanakkan/upi_notif_stream',
+  );
 
   final SmsParser parser;
   final LedgerDao dao;
@@ -71,14 +74,13 @@ class SmsBridgeService {
   StreamSubscription<dynamic>? _upiNotifSubscription;
   Future<void> _serialQueue = Future.value();
 
-  SmsBridgeService({
-    required this.parser,
-    required this.dao,
-  });
+  SmsBridgeService({required this.parser, required this.dao});
 
   Future<bool> checkPermissions() async {
     try {
-      final result = await _methodChannel.invokeMethod<bool>('checkPermissions');
+      final result = await _methodChannel.invokeMethod<bool>(
+        'checkPermissions',
+      );
       return result ?? false;
     } on MissingPluginException {
       return false;
@@ -88,20 +90,19 @@ class SmsBridgeService {
   }
 
   static Future<
-      ({
-        bool smsGranted,
-        bool notifEnabled,
-        DateTime? lastListenerBoundAt,
-      })> readNativeCaptureHealth() async {
+    ({bool smsGranted, bool notifEnabled, DateTime? lastListenerBoundAt})
+  >
+  readNativeCaptureHealth() async {
     bool smsGranted = false;
     bool notifEnabled = false;
     DateTime? lastBoundAt;
     try {
       smsGranted =
           (await _methodChannel.invokeMethod<bool>('checkPermissions')) ??
-              false;
-      final res = await _methodChannel
-          .invokeMapMethod<String, dynamic>('getCaptureHealthNative');
+          false;
+      final res = await _methodChannel.invokeMapMethod<String, dynamic>(
+        'getCaptureHealthNative',
+      );
       if (res != null) {
         notifEnabled = (res['notifAccess'] as bool?) ?? false;
         final boundMs = (res['lastListenerBoundAt'] as num?)?.toInt() ?? 0;
@@ -121,10 +122,42 @@ class SmsBridgeService {
     );
   }
 
+  static Future<void> updateHomeWidget({
+    required String totalText,
+    required String cashText,
+    required String bankText,
+  }) async {
+    try {
+      await _methodChannel.invokeMethod<bool>('updateHomeWidget', {
+        'totalText': totalText,
+        'cashText': cashText,
+        'bankText': bankText,
+      });
+    } on MissingPluginException {
+      // Desktop / test environment
+    } catch (_) {
+      // Ignore widget sync errors
+    }
+  }
+
+  static Future<bool> consumeQuickSpendLaunch() async {
+    try {
+      final result = await _methodChannel.invokeMethod<bool>(
+        'consumeQuickSpendLaunch',
+      );
+      return result ?? false;
+    } on MissingPluginException {
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<bool> requestPermissions() async {
     try {
-      final result =
-          await _methodChannel.invokeMethod<bool>('requestPermissions');
+      final result = await _methodChannel.invokeMethod<bool>(
+        'requestPermissions',
+      );
       return result ?? false;
     } on MissingPluginException {
       return false;
@@ -135,8 +168,9 @@ class SmsBridgeService {
 
   Future<bool> checkNotificationAccess() async {
     try {
-      final result =
-          await _methodChannel.invokeMethod<bool>('checkNotificationAccess');
+      final result = await _methodChannel.invokeMethod<bool>(
+        'checkNotificationAccess',
+      );
       return result ?? false;
     } on MissingPluginException {
       return false;
@@ -158,15 +192,14 @@ class SmsBridgeService {
   void startRealtimeListener() {
     if (_subscription == null) {
       try {
-        _subscription = _eventChannel.receiveBroadcastStream().listen(
-          (dynamic event) {
-            if (event is Map) {
-              final msg = RawSmsMessage.fromMap(event);
-              _enqueue(() => processIncomingSms(msg));
-            }
-          },
-          onError: (_) {},
-        );
+        _subscription = _eventChannel.receiveBroadcastStream().listen((
+          dynamic event,
+        ) {
+          if (event is Map) {
+            final msg = RawSmsMessage.fromMap(event);
+            _enqueue(() => processIncomingSms(msg));
+          }
+        }, onError: (_) {});
       } on MissingPluginException {
         // Non-Android platform
       }
@@ -174,15 +207,14 @@ class SmsBridgeService {
 
     if (_upiNotifSubscription == null) {
       try {
-        _upiNotifSubscription = _upiNotifChannel.receiveBroadcastStream().listen(
-          (dynamic event) {
-            if (event is Map) {
-              final notif = RawUpiNotification.fromMap(event);
-              _enqueue(() => processIncomingUpiNotification(notif));
-            }
-          },
-          onError: (_) {},
-        );
+        _upiNotifSubscription = _upiNotifChannel
+            .receiveBroadcastStream()
+            .listen((dynamic event) {
+              if (event is Map) {
+                final notif = RawUpiNotification.fromMap(event);
+                _enqueue(() => processIncomingUpiNotification(notif));
+              }
+            }, onError: (_) {});
       } on MissingPluginException {
         // Non-Android platform
       }

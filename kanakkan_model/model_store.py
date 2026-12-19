@@ -3,6 +3,7 @@ import io
 import json
 import os
 import re
+import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -95,10 +96,43 @@ def _unpack(uid, blob):
     return card, model
 
 
+def _is_stale_publish(existing_card, new_card):
+    if not existing_card or not new_card:
+        return False
+    old_ts = str(existing_card.get("trained_at") or "")
+    new_ts = str(new_card.get("trained_at") or "")
+    return bool(old_ts and new_ts and new_ts < old_ts)
+
+
+def delete_user_artifacts(uid):
+    uid = _uid(uid)
+    folder = ROOT / "users" / uid
+    if cloud_enabled():
+        try:
+            bucket = _bucket()
+            obj = _object(uid)
+            if bucket.exists(obj):
+                bucket.remove([obj])
+        except Exception as exc:
+            raise StorageError("Failed to delete cloud CFO artifacts. Retry safely.") from exc
+    if folder.exists():
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def publish(uid, card, model=None):
     uid = _uid(uid)
     if not cloud_enabled():
         folder = ROOT / "users" / uid
+        scorecard_path = folder / "scorecard.json"
+        if scorecard_path.exists():
+            try:
+                existing_card = json.loads(scorecard_path.read_text(encoding="utf-8"))
+                if _is_stale_publish(existing_card, card):
+                    raise StorageError("Stale snapshot rejected: newer model already published.")
+            except StorageError:
+                raise
+            except Exception:
+                pass
         path = folder / "kanakkan_cfo_model.joblib"
         if model is None:
             path.unlink(missing_ok=True)
@@ -106,14 +140,26 @@ def publish(uid, card, model=None):
             data = io.BytesIO()
             joblib.dump(model, data)
             _atomic(path, data.getvalue())
-        _atomic(folder / "scorecard.json", json.dumps(card, indent=2).encode())
+        _atomic(scorecard_path, json.dumps(card, indent=2).encode())
         return
     try:
+        cache_path = _cache(uid)
+        if cache_path.exists():
+            try:
+                existing_card, _ = _unpack(uid, cache_path.read_bytes())
+                if _is_stale_publish(existing_card, card):
+                    raise StorageError("Stale snapshot rejected: newer model already published.")
+            except StorageError:
+                raise
+            except Exception:
+                pass
         blob = _pack(uid, card, model)
         _bucket().upload(_object(uid), blob, file_options={
             "content-type": "application/octet-stream", "cache-control": "0", "upsert": "true"
         })
-        _atomic(_cache(uid), blob)
+        _atomic(cache_path, blob)
+    except StorageError:
+        raise
     except Exception as exc:
         raise StorageError("Cannot publish CFO model. Check private storage and keys.") from exc
 
