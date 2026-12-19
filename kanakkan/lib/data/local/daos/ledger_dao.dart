@@ -649,6 +649,9 @@ class LedgerDao {
         db.categories,
       )..where((c) => c.isSystem.equals(false))).go();
       await db
+          .update(db.categories)
+          .write(const CategoriesCompanion(isSynced: Value(false)));
+      await db
           .into(db.userSettings)
           .insertOnConflictUpdate(
             UserSettingsCompanion.insert(
@@ -1643,6 +1646,31 @@ class LedgerDao {
       db.categories,
     )..where((c) => c.isSystem.equals(false) & c.isSynced.equals(false))).get();
 
+    final referencedCatIds = <String>{
+      for (final t in txns)
+        if (t.categoryId != null && t.categoryId!.isNotEmpty) t.categoryId!,
+      for (final r in rules)
+        if (r.categoryId != null && r.categoryId!.isNotEmpty) r.categoryId!,
+    };
+
+    final categoriesById = <String, Category>{
+      for (final c in customCategories) c.id: c,
+    };
+    final missingCategoryIds = <String>[];
+    if (referencedCatIds.isNotEmpty) {
+      final referencedRows = await (db.select(
+        db.categories,
+      )..where((c) => c.id.isIn(referencedCatIds.toList()))).get();
+      for (final c in referencedRows) {
+        categoriesById.putIfAbsent(c.id, () => c);
+      }
+      for (final id in referencedCatIds) {
+        if (!categoriesById.containsKey(id)) {
+          missingCategoryIds.add(id);
+        }
+      }
+    }
+
     return UnsyncedBundle(
       userSettings: settings,
       accounts: accounts,
@@ -1651,7 +1679,8 @@ class LedgerDao {
       transactions: txns,
       bills: bills,
       friendLoans: loans,
-      categories: customCategories,
+      categories: categoriesById.values.toList(),
+      missingCategoryIds: missingCategoryIds,
     );
   }
 
@@ -1893,6 +1922,7 @@ class UnsyncedBundle {
   final List<RecurringBill> bills;
   final List<FriendLoan> friendLoans;
   final List<Category> categories;
+  final List<String> missingCategoryIds;
 
   const UnsyncedBundle({
     this.userSettings,
@@ -1903,6 +1933,7 @@ class UnsyncedBundle {
     required this.bills,
     this.friendLoans = const [],
     this.categories = const [],
+    this.missingCategoryIds = const [],
   });
 
   int get totalCount =>

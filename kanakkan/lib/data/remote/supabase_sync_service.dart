@@ -404,6 +404,14 @@ class SupabaseSyncService {
       ], onConflict: 'user_id,id');
     }
 
+    if (bundle.missingCategoryIds.isNotEmpty &&
+        (bundle.rules.isNotEmpty || bundle.transactions.isNotEmpty)) {
+      throw StateError(
+        'Missing local category reference(s): ${bundle.missingCategoryIds.join(', ')}. '
+        'Preserving pending transactions for retry without altering classifications.',
+      );
+    }
+
     if (bundle.rules.isNotEmpty) {
       await client.from('payee_rules').upsert([
         for (final r in bundle.rules)
