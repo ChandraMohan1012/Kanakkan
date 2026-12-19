@@ -31,9 +31,11 @@ class TagTransactionSheet extends ConsumerStatefulWidget {
 
 class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
   late final TextEditingController _nameController;
+  late final TextEditingController _amountController;
   late String _bucket;
   late String _accountId;
   String? _categoryId;
+  String? _amountError;
   bool _rememberRule = false;
   bool _isBusy = false;
 
@@ -42,6 +44,12 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
     super.initState();
     FeatureUsageTracker.instance.record('tag_sheet');
     _nameController = TextEditingController(text: widget.transaction.payee);
+    final paise = widget.transaction.amountPaise;
+    _amountController = TextEditingController(
+      text: paise % 100 == 0
+          ? (paise ~/ 100).toString()
+          : (paise / 100.0).toStringAsFixed(2),
+    );
     _bucket = widget.transaction.bucket ?? 'need';
     _accountId = widget.transaction.accountId;
     _categoryId = widget.transaction.categoryId;
@@ -50,11 +58,26 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
   @override
   void dispose() {
     _nameController.dispose();
+    _amountController.dispose();
     super.dispose();
   }
 
   Future<void> _saveTag() async {
-    setState(() => _isBusy = true);
+    if (_isBusy) return;
+    final parsedPaise = CurrencyUtils.parseRupeesToPaise(
+      _amountController.text,
+    );
+    if (parsedPaise <= 0) {
+      setState(() {
+        _amountError = 'Enter an amount greater than ₹0';
+      });
+      return;
+    }
+
+    setState(() {
+      _amountError = null;
+      _isBusy = true;
+    });
     try {
       final displayName = _nameController.text.trim().isEmpty
           ? widget.transaction.payee
@@ -75,6 +98,7 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
                 : displayName,
             savePayeeRule: _rememberRule,
             accountId: _accountId,
+            amountPaise: parsedPaise,
           );
       if (mounted) Navigator.of(context).pop();
     } finally {
@@ -467,6 +491,24 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
                 labelText: 'Label / Display Name',
                 hintText: 'e.g., Bus, Chai, Rent',
               ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _amountController,
+              enabled: !_isBusy,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: InputDecoration(
+                labelText: 'Amount',
+                prefixText: '₹ ',
+                errorText: _amountError,
+              ),
+              onChanged: (_) {
+                if (_amountError != null) {
+                  setState(() => _amountError = null);
+                }
+              },
             ),
             if (accounts.isNotEmpty) ...[
               const SizedBox(height: 12),

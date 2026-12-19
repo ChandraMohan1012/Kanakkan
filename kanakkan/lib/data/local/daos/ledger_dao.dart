@@ -539,46 +539,123 @@ class LedgerDao {
     String? rulePattern,
     bool savePayeeRule = false,
     String? accountId,
+    int? amountPaise,
   }) async {
+    if (amountPaise != null && amountPaise <= 0) {
+      throw ArgumentError.value(
+        amountPaise,
+        'amountPaise',
+        'Amount must be positive',
+      );
+    }
     final now = DateTime.now();
     final cleanDisplay = payeeName?.trim();
     await db.transaction(() async {
-      String? nextAccountId;
-      if (accountId != null) {
-        final existing = await (db.select(
-          db.transactions,
-        )..where((t) => t.id.equals(transactionId))).getSingleOrNull();
-        if (existing != null && existing.accountId != accountId) {
-          final newAccount = await (db.select(
+      final existing = await (db.select(
+        db.transactions,
+      )..where((t) => t.id.equals(transactionId))).getSingleOrNull();
+      if (existing == null || existing.isDeleted) {
+        throw StateError('Transaction not found');
+      }
+
+      final nextAmountPaise = amountPaise ?? existing.amountPaise;
+      final isOwnTransfer =
+          (existing.note ?? '').startsWith('own-transfer:') &&
+          nextAmountPaise != existing.amountPaise;
+
+      if (isOwnTransfer) {
+        final pairRows =
+            await (db.select(db.transactions)..where(
+                  (t) =>
+                      t.note.equals(existing.note!) & t.isDeleted.equals(false),
+                ))
+                .get();
+        for (final leg in pairRows) {
+          final oldDelta = _transactionBalanceDelta(leg);
+          final newDelta = _transactionBalanceDelta(
+            leg.copyWith(amountPaise: nextAmountPaise),
+          );
+          final diff = newDelta - oldDelta;
+          final acc = await (db.select(
             db.accounts,
-          )..where((a) => a.id.equals(accountId))).getSingleOrNull();
-          if (newAccount != null) {
-            final impact = _transactionBalanceDelta(existing);
-            final oldAccount = await (db.select(
-              db.accounts,
-            )..where((a) => a.id.equals(existing.accountId))).getSingleOrNull();
-            if (oldAccount != null) {
-              await (db.update(
-                db.accounts,
-              )..where((a) => a.id.equals(oldAccount.id))).write(
-                AccountsCompanion(
-                  balancePaise: Value(oldAccount.balancePaise - impact),
-                  updatedAt: Value(now),
-                  isSynced: const Value(false),
-                ),
-              );
-            }
+          )..where((a) => a.id.equals(leg.accountId))).getSingleOrNull();
+          if (acc != null && diff != 0) {
             await (db.update(
               db.accounts,
-            )..where((a) => a.id.equals(newAccount.id))).write(
+            )..where((a) => a.id.equals(acc.id))).write(
               AccountsCompanion(
-                balancePaise: Value(newAccount.balancePaise + impact),
+                balancePaise: Value(acc.balancePaise + diff),
                 updatedAt: Value(now),
                 isSynced: const Value(false),
               ),
             );
-            nextAccountId = newAccount.id;
           }
+          await (db.update(
+            db.transactions,
+          )..where((t) => t.id.equals(leg.id))).write(
+            TransactionsCompanion(
+              amountPaise: Value(nextAmountPaise),
+              updatedAt: Value(now),
+              isSynced: const Value(false),
+            ),
+          );
+        }
+        return;
+      }
+
+      final nextPayee = (cleanDisplay != null && cleanDisplay.isNotEmpty)
+          ? cleanDisplay
+          : existing.payee;
+      final oldImpact = _transactionBalanceDelta(existing);
+      final newImpact = _transactionBalanceDelta(
+        existing.copyWith(amountPaise: nextAmountPaise, payee: nextPayee),
+      );
+
+      String? nextAccountId;
+      if (accountId != null && accountId != existing.accountId) {
+        final newAccount = await (db.select(
+          db.accounts,
+        )..where((a) => a.id.equals(accountId))).getSingleOrNull();
+        if (newAccount != null) {
+          final oldAccount = await (db.select(
+            db.accounts,
+          )..where((a) => a.id.equals(existing.accountId))).getSingleOrNull();
+          if (oldAccount != null) {
+            await (db.update(
+              db.accounts,
+            )..where((a) => a.id.equals(oldAccount.id))).write(
+              AccountsCompanion(
+                balancePaise: Value(oldAccount.balancePaise - oldImpact),
+                updatedAt: Value(now),
+                isSynced: const Value(false),
+              ),
+            );
+          }
+          await (db.update(
+            db.accounts,
+          )..where((a) => a.id.equals(newAccount.id))).write(
+            AccountsCompanion(
+              balancePaise: Value(newAccount.balancePaise + newImpact),
+              updatedAt: Value(now),
+              isSynced: const Value(false),
+            ),
+          );
+          nextAccountId = newAccount.id;
+        }
+      } else if (newImpact != oldImpact) {
+        final acc = await (db.select(
+          db.accounts,
+        )..where((a) => a.id.equals(existing.accountId))).getSingleOrNull();
+        if (acc != null) {
+          await (db.update(
+            db.accounts,
+          )..where((a) => a.id.equals(acc.id))).write(
+            AccountsCompanion(
+              balancePaise: Value(acc.balancePaise + (newImpact - oldImpact)),
+              updatedAt: Value(now),
+              isSynced: const Value(false),
+            ),
+          );
         }
       }
 
@@ -589,7 +666,10 @@ class LedgerDao {
           accountId: nextAccountId != null
               ? Value(nextAccountId)
               : const Value.absent(),
-          bucket: Value(bucket),
+          amountPaise: Value(nextAmountPaise),
+          bucket: existing.type == 'transfer'
+              ? Value(existing.bucket)
+              : Value(bucket),
           categoryId: Value(categoryId),
           payee: cleanDisplay != null && cleanDisplay.isNotEmpty
               ? Value(cleanDisplay)
