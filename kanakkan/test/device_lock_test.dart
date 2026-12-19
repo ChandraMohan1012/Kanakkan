@@ -28,4 +28,25 @@ void main() {
     expect(find.text('Private ledger'), findsNothing);
     expect(find.text('Unlock'), findsOneWidget);
   });
+
+  testWidgets('unlocks when system prompt leaves lifecycle inactive', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DeviceLock(
+          authenticate: () async {
+            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.inactive,
+            );
+            return true;
+          },
+          child: const Text('Private ledger'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Private ledger'), findsOneWidget);
+  });
 }
