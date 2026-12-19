@@ -40,7 +40,13 @@ async function check() {
     await upsert('first','2026-01-02');
     assert.equal(await read(),'first');
     // Newer timestamp succeeds
-    await upsert('fresh','2026-01-03');
+    await upsert('fresh','2026-01-03T00:00:00.850Z');
+    assert.equal(await read(),'fresh');
+    // Drift-truncated whole-second idempotent retry against sub-second server timestamp succeeds
+    await upsert('fresh','2026-01-03T00:00:00.000Z');
+    assert.equal(await read(),'fresh');
+    // Conflicting edit at truncated equal second still rejected with K0001
+    await assert.rejects(upsert('conflict','2026-01-03T00:00:00.000Z'),{code:'K0001'});
     assert.equal(await read(),'fresh');
 
     // Same-owner FK check: User A cannot reference User B's account

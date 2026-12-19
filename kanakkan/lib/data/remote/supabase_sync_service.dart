@@ -389,19 +389,41 @@ class SupabaseSyncService {
     }
 
     if (bundle.categories.isNotEmpty) {
-      await client.from('categories').upsert([
-        for (final c in bundle.categories)
-          {
-            'id': c.id,
-            'user_id': userId,
-            'name': c.name,
-            'bucket': c.bucket,
-            'icon_name': c.iconName,
-            'is_system': c.isSystem,
-            'updated_at': c.updatedAt.toUtc().toIso8601String(),
-            'is_deleted': c.isDeleted,
-          },
-      ], onConflict: 'user_id,id');
+      final unsyncedCats = bundle.categories.where((c) => !c.isSynced).toList();
+      final syncedRefCats = bundle.categories.where((c) => c.isSynced).toList();
+      final catsToPush = <Category>[...unsyncedCats];
+
+      if (syncedRefCats.isNotEmpty) {
+        final existingRemote = await client
+            .from('categories')
+            .select('id')
+            .eq('user_id', userId)
+            .inFilter('id', [for (final c in syncedRefCats) c.id]);
+        final remoteIds = {
+          for (final row in existingRemote) row['id'] as String,
+        };
+        for (final c in syncedRefCats) {
+          if (!remoteIds.contains(c.id)) {
+            catsToPush.add(c);
+          }
+        }
+      }
+
+      if (catsToPush.isNotEmpty) {
+        await client.from('categories').upsert([
+          for (final c in catsToPush)
+            {
+              'id': c.id,
+              'user_id': userId,
+              'name': c.name,
+              'bucket': c.bucket,
+              'icon_name': c.iconName,
+              'is_system': c.isSystem,
+              'updated_at': c.updatedAt.toUtc().toIso8601String(),
+              'is_deleted': c.isDeleted,
+            },
+        ], onConflict: 'user_id,id');
+      }
     }
 
     if (bundle.missingCategoryIds.isNotEmpty &&
