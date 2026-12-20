@@ -6,8 +6,11 @@ import math
 import os
 import sys
 import tempfile
+import threading
 import types
 import unittest
+import warnings
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -119,6 +122,261 @@ class ModelLifecycleAndEvaluationTests(unittest.TestCase):
         self.assertTrue(card["limitations"])
         want_row = [r for r in card["rows"] if r["actual"] == "want"][0]
         self.assertEqual(want_row["confidence_pct"], 0.0)
+
+
+def _make_snapshot(user_id="user_reuse_1", txns=None, accounts=None):
+    default_txns = [
+        {"id": "t1", "type": "debit", "bucket": "need", "payee": "Bus", "amount_paise": 1000, "timestamp": "2026-12-18T09:00:00+05:30", "upi_vpa": "bus@upi", "is_deleted": False},
+        {"id": "t2", "type": "debit", "bucket": "need", "payee": "Metro", "amount_paise": 2000, "timestamp": "2026-12-18T10:00:00+05:30", "upi_vpa": "metro@upi", "is_deleted": False},
+        {"id": "t3", "type": "debit", "bucket": "want", "payee": "Coffee", "amount_paise": 5000, "timestamp": "2026-12-18T16:00:00+05:30", "upi_vpa": "cafe@upi", "is_deleted": False},
+        {"id": "t4", "type": "debit", "bucket": "want", "payee": "Movie", "amount_paise": 25000, "timestamp": "2026-12-18T20:00:00+05:30", "upi_vpa": "pvr@upi", "is_deleted": False},
+    ]
+    return RealUserSnapshot(
+        user_id=user_id,
+        email="reuse@example.com",
+        accounts=accounts if accounts is not None else [{"id": "a1", "balance_paise": 50000, "is_cash": False}],
+        salary_cycles=[],
+        categories=[],
+        transactions=list(txns) if txns is not None else default_txns,
+        payee_rules=[],
+        recurring_bills=[],
+        friend_loans=[],
+        feature_usage_daily=[],
+        capture_health=None,
+    )
+
+
+class ModelEnsureAndReuseTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self._orig_root = model_store.ROOT
+        self._orig_storage = os.environ.get("CFO_MODEL_STORAGE")
+        self._orig_key = os.environ.get("CFO_MODEL_KEY")
+        model_store.ROOT = Path(self._tmp.name)
+        os.environ["CFO_MODEL_STORAGE"] = "local"
+        os.environ["CFO_MODEL_KEY"] = Fernet.generate_key().decode("ascii")
+
+    def tearDown(self) -> None:
+        model_store.ROOT = self._orig_root
+        if self._orig_storage is None:
+            os.environ.pop("CFO_MODEL_STORAGE", None)
+        else:
+            os.environ["CFO_MODEL_STORAGE"] = self._orig_storage
+        if self._orig_key is None:
+            os.environ.pop("CFO_MODEL_KEY", None)
+        else:
+            os.environ["CFO_MODEL_KEY"] = self._orig_key
+        self._tmp.cleanup()
+
+    def test_first_ensure_trains_once_and_repeat_reuses_without_deprecation_warning(self) -> None:
+        snap = _make_snapshot()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", FutureWarning)
+            with patch("train.fetch_real_user_snapshot", return_value=snap):
+                first = train.ensure_model(bearer_token="tok")
+
+        sklearn_deprecations = [
+            w for w in caught
+            if issubclass(w.category, FutureWarning) and "sklearn" in (w.filename or "")
+        ]
+        self.assertEqual(sklearn_deprecations, [])
+        self.assertFalse(first["model_reused"])
+        self.assertEqual(first["model_action"], "trained")
+        self.assertEqual(first["status"], "trained")
+        self.assertTrue(first["training_fingerprint"])
+        trained_at = first["trained_at"]
+
+        with patch("train.fetch_real_user_snapshot", return_value=snap), \
+             patch("train._train_for_snapshot", side_effect=AssertionError("should not retrain")), \
+             patch("train.publish", side_effect=AssertionError("should not republish")):
+            second = train.ensure_model(bearer_token="tok")
+
+        self.assertTrue(second["model_reused"])
+        self.assertEqual(second["model_action"], "reused")
+        self.assertEqual(second["trained_at"], trained_at)
+
+    def test_reordered_and_unrelated_changes_reuse_while_training_changes_retrain(self) -> None:
+        snap = _make_snapshot()
+        with patch("train.fetch_real_user_snapshot", return_value=snap):
+            first = train.ensure_model(bearer_token="tok")
+
+        # Reorder transactions + add unrelated credit, untagged debit, and account change
+        reordered = list(reversed(snap.transactions)) + [
+            {"id": "c1", "type": "credit", "bucket": None, "payee": "Salary", "amount_paise": 500000, "timestamp": "2026-12-19T09:00:00+05:30", "is_deleted": False},
+            {"id": "u1", "type": "debit", "bucket": None, "payee": "Unknown", "amount_paise": 1000, "timestamp": "2026-12-19T10:00:00+05:30", "is_deleted": False},
+        ]
+        snap_unrelated = _make_snapshot(txns=reordered, accounts=[{"id": "a1", "balance_paise": 99999, "is_cash": False}])
+        with patch("train.fetch_real_user_snapshot", return_value=snap_unrelated), \
+             patch("train._train_for_snapshot", side_effect=AssertionError("should reuse")):
+            reused = train.ensure_model(bearer_token="tok")
+        self.assertTrue(reused["model_reused"])
+        self.assertEqual(reused["trained_at"], first["trained_at"])
+
+        # 1) New eligible debit -> retrains
+        txns_added = list(snap.transactions) + [
+            {"id": "t5", "type": "debit", "bucket": "need", "payee": "Auto", "amount_paise": 4000, "timestamp": "2026-12-19T11:00:00+05:30", "is_deleted": False},
+        ]
+        with patch("train.fetch_real_user_snapshot", return_value=_make_snapshot(txns=txns_added)):
+            retrained_add = train.ensure_model(bearer_token="tok")
+        self.assertFalse(retrained_add["model_reused"])
+
+        # 2) Changed bucket -> retrains
+        txns_bucket = [dict(t) for t in txns_added]
+        txns_bucket[0]["bucket"] = "want"
+        with patch("train.fetch_real_user_snapshot", return_value=_make_snapshot(txns=txns_bucket)):
+            retrained_bucket = train.ensure_model(bearer_token="tok")
+        self.assertFalse(retrained_bucket["model_reused"])
+
+        # 3) Deleted eligible debit -> retrains
+        txns_deleted = [dict(t) for t in txns_bucket]
+        txns_deleted[-1]["is_deleted"] = True
+        with patch("train.fetch_real_user_snapshot", return_value=_make_snapshot(txns=txns_deleted)):
+            retrained_del = train.ensure_model(bearer_token="tok")
+        self.assertFalse(retrained_del["model_reused"])
+
+    def test_legacy_artifact_without_fingerprint_migrates_once(self) -> None:
+        snap = _make_snapshot()
+        legacy_card = {
+            "status": "trained",
+            "evaluation_method": "Leave-One-Out",
+            "total_real_transactions": 4,
+            "tagged_debits_count": 4,
+            "accuracy_pct": 75.0,
+            "rows": [],
+            "trained_at": "2026-12-01T00:00:00+00:00",
+        }
+        model_store.publish(snap.user_id, legacy_card, train._make_pipeline().fit(["bus", "metro", "coffee", "movie"], ["need", "need", "want", "want"]))
+
+        with patch("train.fetch_real_user_snapshot", return_value=snap):
+            migrated = train.ensure_model(bearer_token="tok")
+        self.assertFalse(migrated["model_reused"])
+        self.assertTrue(migrated["training_fingerprint"])
+
+        with patch("train.fetch_real_user_snapshot", return_value=snap), \
+             patch("train._train_for_snapshot", side_effect=AssertionError("should reuse")):
+            reused = train.ensure_model(bearer_token="tok")
+        self.assertTrue(reused["model_reused"])
+
+    def test_insufficient_and_single_class_states_reused_without_stale_predictor(self) -> None:
+        # Insufficient data (<4)
+        snap_small = _make_snapshot(user_id="user_small", txns=[
+            {"id": "t1", "type": "debit", "bucket": "need", "payee": "Bus", "amount_paise": 1000, "timestamp": "2026-12-18T09:00:00+05:30"},
+        ])
+        with patch("train.fetch_real_user_snapshot", return_value=snap_small):
+            r1 = train.ensure_model(bearer_token="tok")
+        self.assertEqual(r1["status"], "insufficient_real_data")
+        self.assertFalse(r1["model_reused"])
+        _, loaded_model = model_store.load("user_small")
+        self.assertIsNone(loaded_model)
+
+        with patch("train.fetch_real_user_snapshot", return_value=snap_small), \
+             patch("train._train_for_snapshot", side_effect=AssertionError("should reuse")):
+            r2 = train.ensure_model(bearer_token="tok")
+        self.assertTrue(r2["model_reused"])
+        self.assertEqual(r2["status"], "insufficient_real_data")
+
+        # Single class (>=4)
+        snap_single = _make_snapshot(user_id="user_single", txns=[
+            {"id": f"s{i}", "type": "debit", "bucket": "need", "payee": f"Bus {i}", "amount_paise": 1000, "timestamp": "2026-12-18T09:00:00+05:30"}
+            for i in range(4)
+        ])
+        with patch("train.fetch_real_user_snapshot", return_value=snap_single):
+            s1 = train.ensure_model(bearer_token="tok")
+        self.assertEqual(s1["status"], "single_class_only")
+        self.assertFalse(s1["model_reused"])
+        _, loaded_single = model_store.load("user_single")
+        self.assertIsNone(loaded_single)
+
+        with patch("train.fetch_real_user_snapshot", return_value=snap_single), \
+             patch("train._train_for_snapshot", side_effect=AssertionError("should reuse")):
+            s2 = train.ensure_model(bearer_token="tok")
+        self.assertTrue(s2["model_reused"])
+
+    def test_storage_error_does_not_overwrite_existing_artifact_and_returns_503(self) -> None:
+        snap = _make_snapshot(user_id="user_err")
+        with patch("train.fetch_real_user_snapshot", return_value=snap):
+            first = train.ensure_model(bearer_token="tok")
+
+        client = TestClient(cfo_app.app)
+        with patch("train.fetch_real_user_snapshot", return_value=snap), \
+             patch("train.load", side_effect=model_store.StorageError("Cannot retrieve a verified CFO model.")), \
+             patch("train.publish", side_effect=AssertionError("must not overwrite on storage error")):
+            res = client.post("/api/model/ensure", headers={"Authorization": "Bearer tok"})
+        self.assertEqual(res.status_code, 503)
+
+        # Verify original artifact is still intact
+        card, model = model_store.load("user_err")
+        self.assertEqual(card["trained_at"], first["trained_at"])
+        self.assertIsNotNone(model)
+
+    def test_concurrent_ensure_trains_once_and_stale_snapshot_cannot_overwrite(self) -> None:
+        snap = _make_snapshot(user_id="user_conc")
+        train_calls = 0
+        orig_train = train._train_for_snapshot
+
+        def counting_train(*args, **kwargs):
+            nonlocal train_calls
+            train_calls += 1
+            return orig_train(*args, **kwargs)
+
+        results = []
+        errors = []
+
+        def worker():
+            try:
+                results.append(train.ensure_model(bearer_token="tok"))
+            except Exception as exc:
+                errors.append(exc)
+
+        with patch("train.fetch_real_user_snapshot", return_value=snap), \
+             patch("train._train_for_snapshot", side_effect=counting_train):
+            t1 = threading.Thread(target=worker)
+            t2 = threading.Thread(target=worker)
+            t1.start()
+            t2.start()
+            t1.join()
+            t2.join()
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 2)
+        self.assertEqual(train_calls, 1)
+        self.assertEqual(sorted(r["model_reused"] for r in results), [False, True])
+
+        # Stale snapshot fetched BEFORE newer model was published must not overwrite
+        older_fetch = datetime.now(timezone.utc) - timedelta(minutes=5)
+        txns_old = list(snap.transactions) + [
+            {"id": "old_extra", "type": "debit", "bucket": "need", "payee": "Old", "amount_paise": 500, "timestamp": "2026-12-18T08:00:00+05:30"}
+        ]
+        stale_snap = _make_snapshot(user_id="user_conc", txns=txns_old)
+        with patch("train.publish", side_effect=AssertionError("must not publish stale snapshot")):
+            out = train._ensure_for_snapshot(stale_snap, force=False, snapshot_fetched_at=older_fetch)
+        self.assertTrue(out["model_reused"])
+
+    def test_api_ensure_train_and_predict_endpoints(self) -> None:
+        snap = _make_snapshot(user_id="user_api")
+        client = TestClient(cfo_app.app)
+        with patch("train.fetch_real_user_snapshot", return_value=snap):
+            r1 = client.post("/api/model/ensure", headers={"Authorization": "Bearer tok"})
+            self.assertEqual(r1.status_code, 200)
+            self.assertFalse(r1.json()["model_reused"])
+
+            r2 = client.post("/api/model/ensure", headers={"Authorization": "Bearer tok"})
+            self.assertEqual(r2.status_code, 200)
+            self.assertTrue(r2.json()["model_reused"])
+
+            # Intentional force-train still works
+            r3 = client.post("/api/train", headers={"Authorization": "Bearer tok"})
+            self.assertEqual(r3.status_code, 200)
+            self.assertFalse(r3.json()["model_reused"])
+
+        with patch("app.authenticate_user", return_value=(None, "user_api", "reuse@example.com", "tok")):
+            pred = client.post(
+                "/api/predict",
+                headers={"Authorization": "Bearer tok"},
+                json={"payee": "Bus", "amount_inr": 15, "hour": 9},
+            )
+        self.assertEqual(pred.status_code, 200)
+        self.assertIn(pred.json()["predicted_bucket"], {"need", "want"})
 
 
 class WealthAndEtfForecastTests(unittest.TestCase):

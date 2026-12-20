@@ -8,13 +8,15 @@ an 80/20 held-out test split (>=30 samples).
 from __future__ import annotations
 
 from contextlib import contextmanager
+import hashlib
+import json
 import os
 from pathlib import Path
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
-from model_store import ROOT, publish
+from model_store import ROOT, StorageError, _parse_ts, load, publish
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, classification_report
@@ -99,6 +101,43 @@ def build_feature_text(
     return f"{payee} {vpa_part} {band} {slot} {day_type}".strip().lower()
 
 
+MODEL_CONFIG_VERSION = "tfidf_1_2_sublinear_logreg_alpha_0.5_v1"
+
+
+def _eligible_tagged_debits(transactions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    eligible = [
+        t
+        for t in transactions
+        if t.get("type") == "debit"
+        and t.get("bucket")
+        and not t.get("is_deleted", False)
+    ]
+    return sorted(eligible, key=_canonical_debit_tuple)
+
+
+def _canonical_debit_tuple(t: dict[str, Any]) -> tuple[str, str, int, str, str, str]:
+    return (
+        str(t.get("id") or ""),
+        str(t.get("payee") or ""),
+        int(t.get("amount_paise") or 0),
+        str(t.get("timestamp") or ""),
+        str(t.get("upi_vpa") or ""),
+        str(t.get("bucket") or ""),
+    )
+
+
+def compute_training_fingerprint(tagged_debits: list[dict[str, Any]]) -> str:
+    rows = sorted(_canonical_debit_tuple(t) for t in tagged_debits)
+    payload = {
+        "model_config_version": MODEL_CONFIG_VERSION,
+        "rows": rows,
+    }
+    encoded = json.dumps(
+        payload, separators=(",", ":"), sort_keys=True, ensure_ascii=False
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def _make_pipeline() -> Pipeline:
     return Pipeline(
         [
@@ -115,34 +154,100 @@ def _make_pipeline() -> Pipeline:
                 LogisticRegression(
                     max_iter=500,
                     class_weight="balanced",
-                    C=2.0,
+                    alpha=0.5,
                 ),
             ),
         ]
     )
 
 
-def train_and_verify(
+def _is_reusable(
+    card: dict[str, Any] | None,
+    model: Any,
+    fingerprint: str,
+) -> bool:
+    if not isinstance(card, dict):
+        return False
+    if card.get("training_fingerprint") != fingerprint:
+        return False
+    if card.get("model_config_version") != MODEL_CONFIG_VERSION:
+        return False
+    status = card.get("status")
+    if status == "trained":
+        return model is not None
+    if status in {"insufficient_real_data", "single_class_only"}:
+        return model is None
+    return False
+
+
+def ensure_model(
     email: str | None = None,
     password: str | None = None,
     bearer_token: str | None = None,
+    force: bool = False,
 ) -> dict[str, Any]:
     snapshot: RealUserSnapshot = fetch_real_user_snapshot(
         email=email, password=password, bearer_token=bearer_token
     )
+    snapshot_fetched_at = datetime.now(timezone.utc)
     with _get_user_lock(snapshot.user_id), _user_process_lock(snapshot.user_id):
-        return _train_for_snapshot(snapshot)
+        return _ensure_for_snapshot(
+            snapshot, force=force, snapshot_fetched_at=snapshot_fetched_at
+        )
 
 
-def _train_for_snapshot(snapshot: RealUserSnapshot) -> dict[str, Any]:
+def train_and_verify(
+    email: str | None = None,
+    password: str | None = None,
+    bearer_token: str | None = None,
+    force: bool = True,
+) -> dict[str, Any]:
+    return ensure_model(
+        email=email,
+        password=password,
+        bearer_token=bearer_token,
+        force=force,
+    )
 
-    tagged_debits = [
-        t
-        for t in snapshot.transactions
-        if t.get("type") == "debit"
-        and t.get("bucket")
-        and not t.get("is_deleted", False)
-    ]
+
+def _ensure_for_snapshot(
+    snapshot: RealUserSnapshot,
+    force: bool = False,
+    snapshot_fetched_at: datetime | None = None,
+) -> dict[str, Any]:
+    tagged_debits = _eligible_tagged_debits(snapshot.transactions)
+    fingerprint = compute_training_fingerprint(tagged_debits)
+    card, model = load(snapshot.user_id)
+
+    if card is not None and snapshot_fetched_at is not None:
+        existing_ts = _parse_ts(card.get("trained_at"))
+        if existing_ts is not None and existing_ts > snapshot_fetched_at:
+            if not force:
+                return {
+                    **card,
+                    "model_reused": True,
+                    "model_action": "reused",
+                }
+            raise StorageError("Stale snapshot rejected: newer model already published.")
+
+    if not force and _is_reusable(card, model, fingerprint):
+        return {
+            **card,
+            "model_reused": True,
+            "model_action": "reused",
+            "total_real_transactions": len(snapshot.transactions),
+        }
+
+    return _train_for_snapshot(snapshot, fingerprint=fingerprint)
+
+
+def _train_for_snapshot(
+    snapshot: RealUserSnapshot,
+    fingerprint: str | None = None,
+) -> dict[str, Any]:
+    tagged_debits = _eligible_tagged_debits(snapshot.transactions)
+    if fingerprint is None:
+        fingerprint = compute_training_fingerprint(tagged_debits)
 
     if len(tagged_debits) < 4:
         scorecard = {
@@ -155,10 +260,16 @@ def _train_for_snapshot(snapshot: RealUserSnapshot) -> dict[str, Any]:
             "tagged_debits_count": len(tagged_debits),
             "accuracy_pct": None,
             "rows": [],
-            "trained_at": datetime.now().isoformat(),
+            "training_fingerprint": fingerprint,
+            "model_config_version": MODEL_CONFIG_VERSION,
+            "trained_at": datetime.now(timezone.utc).isoformat(),
         }
         publish(snapshot.user_id, scorecard)
-        return scorecard
+        return {
+            **scorecard,
+            "model_reused": False,
+            "model_action": "trained",
+        }
 
     X = [
         build_feature_text(
@@ -183,10 +294,16 @@ def _train_for_snapshot(snapshot: RealUserSnapshot) -> dict[str, Any]:
             "tagged_debits_count": len(tagged_debits),
             "accuracy_pct": None,
             "rows": [],
-            "trained_at": datetime.now().isoformat(),
+            "training_fingerprint": fingerprint,
+            "model_config_version": MODEL_CONFIG_VERSION,
+            "trained_at": datetime.now(timezone.utc).isoformat(),
         }
         publish(snapshot.user_id, scorecard)
-        return scorecard
+        return {
+            **scorecard,
+            "model_reused": False,
+            "model_action": "trained",
+        }
 
     verification_rows: list[dict[str, Any]] = []
     eval_method: str
@@ -297,10 +414,16 @@ def _train_for_snapshot(snapshot: RealUserSnapshot) -> dict[str, Any]:
         "matched_count": sum(1 for r in verification_rows if r["match"]),
         "tested_count": len(verification_rows),
         "rows": verification_rows,
-        "trained_at": datetime.now().isoformat(),
+        "training_fingerprint": fingerprint,
+        "model_config_version": MODEL_CONFIG_VERSION,
+        "trained_at": datetime.now(timezone.utc).isoformat(),
     }
     publish(snapshot.user_id, scorecard, final_model)
-    return scorecard
+    return {
+        **scorecard,
+        "model_reused": False,
+        "model_action": "trained",
+    }
 
 
 if __name__ == "__main__":

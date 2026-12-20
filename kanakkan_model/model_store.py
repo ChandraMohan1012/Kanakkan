@@ -6,6 +6,7 @@ import re
 import shutil
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import joblib
@@ -96,12 +97,30 @@ def _unpack(uid, blob):
     return card, model
 
 
+def _parse_ts(value):
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
 def _is_stale_publish(existing_card, new_card):
     if not existing_card or not new_card:
         return False
-    old_ts = str(existing_card.get("trained_at") or "")
-    new_ts = str(new_card.get("trained_at") or "")
-    return bool(old_ts and new_ts and new_ts < old_ts)
+    old_raw = str(existing_card.get("trained_at") or "")
+    new_raw = str(new_card.get("trained_at") or "")
+    if not old_raw or not new_raw:
+        return False
+    old_dt = _parse_ts(old_raw)
+    new_dt = _parse_ts(new_raw)
+    if old_dt is not None and new_dt is not None:
+        return new_dt < old_dt
+    return new_raw < old_raw
 
 
 def delete_user_artifacts(uid):
@@ -170,8 +189,14 @@ def load(uid):
         folder = ROOT / "users" / uid
         card = folder / "scorecard.json"
         model = folder / "kanakkan_cfo_model.joblib"
-        return (json.loads(card.read_text(encoding="utf-8")) if card.exists() else None,
-                joblib.load(model) if model.exists() else None)
+        try:
+            loaded_card = json.loads(card.read_text(encoding="utf-8")) if card.exists() else None
+            loaded_model = joblib.load(model) if model.exists() else None
+        except Exception as exc:
+            raise StorageError("Cannot retrieve a verified CFO model.") from exc
+        if loaded_card is not None and (loaded_card.get("status") == "trained") != (loaded_model is not None):
+            raise StorageError("Inconsistent model bundle")
+        return loaded_card, loaded_model
     try:
         path = _cache(uid)
         if path.exists() and 0 <= time.time() - path.stat().st_mtime < CACHE_SECONDS:

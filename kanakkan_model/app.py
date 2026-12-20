@@ -21,7 +21,7 @@ from cfo_engine import (
     forecast_wealth_comparison,
 )
 from supabase_loader import authenticate_user, fetch_real_user_snapshot
-from train import build_feature_text, train_and_verify
+from train import build_feature_text, ensure_model, train_and_verify
 
 app = FastAPI(title="Kanakkan CFO", version="1.0.0")
 MAX_REQUEST_BYTES = 65536
@@ -194,6 +194,24 @@ def get_scorecard(
     return card or {"status": "not_trained", "rows": [], "accuracy_pct": None}
 
 
+@app.post("/api/model/ensure")
+def api_ensure_model(
+    request: Request,
+    payload: AuthPayload | None = None,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _check_rate_limit("ensure", request.client.host if request.client else "anon", 30)
+    bearer, email, password = _require_auth_inputs(payload, authorization)
+    try:
+        return ensure_model(email=email, password=password, bearer_token=bearer)
+    except model_store.StorageError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/train")
 def api_train(
     request: Request,
@@ -203,9 +221,11 @@ def api_train(
     _check_rate_limit("train", request.client.host if request.client else "anon", 10)
     bearer, email, password = _require_auth_inputs(payload, authorization)
     try:
-        return train_and_verify(email=email, password=password, bearer_token=bearer)
+        return train_and_verify(
+            email=email, password=password, bearer_token=bearer, force=True
+        )
     except model_store.StorageError as exc:
-        raise HTTPException(status_code=503, detail="Cannot save model.") from exc
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     except Exception as exc:
@@ -909,7 +929,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         <div class="card">
           <div class="row" style="justify-content:space-between;align-items:center;">
             <h3>Verification Scorecard</h3>
-            <span id="scoreSummary" class="muted">Click "Sync & Train Real Data" to evaluate on your real Supabase transactions.</span>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <span id="scoreSummary" class="muted">Click "Login &amp; Sync" to load or train on your real Supabase transactions.</span>
+              <button class="ghost" style="padding:6px 12px;font-size:12px;" onclick="forceRetrain()">↻ Retrain</button>
+            </div>
           </div>
           <div class="chips">
             <button class="chip active" onclick="setScoreFilter('all', this)">All</button>
@@ -1070,7 +1093,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     document.getElementById('kpiF1').textContent = d.macro_f1_pct != null ? d.macro_f1_pct + '%' : '—';
     document.getElementById('kpiTagged').textContent = String(d.tagged_debits_count);
     document.getElementById('kpiMiss').textContent = String(d.tested_count - d.matched_count);
-    sum.innerHTML = markup`${d.matched_count}/${d.tested_count} matched • ${d.evaluation_method}`;
+    const stateLabel = d.model_reused ? 'Reused saved model' : 'Trained on real data';
+    const trainedLabel = d.trained_at ? fmtTs(d.trained_at) : 'Unknown';
+    sum.innerHTML = markup`${stateLabel} (${trainedLabel}) • ${d.matched_count}/${d.tested_count} matched • ${d.evaluation_method}`;
     tbl.classList.remove('hidden');
     const rows = d.rows.filter(r => {
       if (activeScoreFilter === 'errors') return !r.match;
@@ -1132,40 +1157,53 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   async function syncAndTrain() {
     const st = document.getElementById('syncStatus');
     const lst = document.getElementById('loginStatus');
-    st.textContent = 'Signing in & training on real data...';
-    lst.textContent = 'Signing in & training on real data...';
+    st.textContent = 'Signing in & syncing real data...';
+    lst.textContent = 'Signing in & syncing real data...';
     try {
       if (pendingAuth) await pendingAuth;
       if (creds().email || (session && document.getElementById('email').value.trim().toLowerCase() !== session.email && !hasEnv)) session = null;
       await ensureAuth();
       const [trRes, snRes] = await Promise.all([
-        authFetch('/api/train', { method:'POST', body: JSON.stringify({}) }),
+        authFetch('/api/model/ensure', { method:'POST', body: JSON.stringify({}) }),
         authFetch('/api/snapshot', { method:'POST', body: JSON.stringify({}) })
       ]);
       const tr = await trRes.json();
       const sn = await snRes.json();
-      if (!trRes.ok) throw new Error(tr.detail || 'Train failed');
+      if (!trRes.ok) throw new Error(tr.detail || 'Model check failed');
+      if (!snRes.ok) throw new Error(sn.detail || 'Snapshot sync failed');
       renderScorecard(tr);
-      if (snRes.ok) {
-        document.getElementById('sideEmail').textContent = sn.email;
-        document.getElementById('sideBal').textContent = '₹' + sn.total_balance_inr.toLocaleString('en-IN');
-        document.getElementById('sideGoal').textContent = `Goal: ₹${sn.savings_goal_inr} • ${sn.transactions_count} txns`;
-        st.textContent = `Synced ${sn.transactions_count} real transactions`;
-        renderHome(sn);
-        document.getElementById('loginScreen').classList.add('hidden');
-        document.getElementById('appShell').classList.remove('hidden');
-        switchTab(0);
-        if (sn.savings_goal_inr > 0) {
-          document.getElementById('gMonthly').value = sn.savings_goal_inr;
-          document.getElementById('wMonthly').value = sn.savings_goal_inr;
-        }
-        if (sn.allocated_saving_inr > 0) document.getElementById('gSaved').value = sn.allocated_saving_inr;
-        if (sn.total_balance_inr > 0) document.getElementById('wAvail').value = sn.total_balance_inr;
+      document.getElementById('sideEmail').textContent = sn.email;
+      document.getElementById('sideBal').textContent = '₹' + sn.total_balance_inr.toLocaleString('en-IN');
+      document.getElementById('sideGoal').textContent = `Goal: ₹${sn.savings_goal_inr} • ${sn.transactions_count} txns`;
+      const modelState = tr.model_reused ? 'Model reused' : 'Model trained';
+      st.textContent = `Synced ${sn.transactions_count} txns • ${modelState} (${fmtTs(tr.trained_at)})`;
+      renderHome(sn);
+      document.getElementById('loginScreen').classList.add('hidden');
+      document.getElementById('appShell').classList.remove('hidden');
+      switchTab(0);
+      if (sn.savings_goal_inr > 0) {
+        document.getElementById('gMonthly').value = sn.savings_goal_inr;
+        document.getElementById('wMonthly').value = sn.savings_goal_inr;
       }
+      if (sn.allocated_saving_inr > 0) document.getElementById('gSaved').value = sn.allocated_saving_inr;
+      if (sn.total_balance_inr > 0) document.getElementById('wAvail').value = sn.total_balance_inr;
       loadMonitor();
     } catch (e) {
       st.textContent = 'Error: ' + e.message;
       lst.textContent = 'Error: ' + e.message;
+    }
+  }
+  async function forceRetrain() {
+    const st = document.getElementById('syncStatus');
+    st.textContent = 'Retraining model on real data...';
+    try {
+      const trRes = await authFetch('/api/train', { method:'POST', body: JSON.stringify({}) });
+      const tr = await trRes.json();
+      if (!trRes.ok) throw new Error(tr.detail || 'Train failed');
+      renderScorecard(tr);
+      st.textContent = `Model trained (${fmtTs(tr.trained_at)})`;
+    } catch (e) {
+      st.textContent = 'Error: ' + e.message;
     }
   }
   function renderHome(sn) {
