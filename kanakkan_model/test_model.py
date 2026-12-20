@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import math
 import os
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
 
+import app as cfo_app
+import cfo_engine
 import model_store
 import train
 from supabase_loader import RealUserSnapshot
@@ -113,6 +119,147 @@ class ModelLifecycleAndEvaluationTests(unittest.TestCase):
         self.assertTrue(card["limitations"])
         want_row = [r for r in card["rows"] if r["actual"] == "want"][0]
         self.assertEqual(want_row["confidence_pct"], 0.0)
+
+
+class WealthAndEtfForecastTests(unittest.TestCase):
+    def test_zero_return_lump_sum_and_sip_exact_math(self) -> None:
+        res = cfo_engine.forecast_wealth_comparison(
+            monthly_saving=2500,
+            years=5,
+            initial_amount=10000,
+            custom_sip_pct=0.0,
+        )
+        self.assertEqual(res["total_invested"], 160000.0)
+        custom = [b for b in res["benchmarks"] if "Nifty" in b["name"]][0]
+        self.assertEqual(custom["projected_value"], 160000.0)
+        self.assertEqual(custom["gain"], 0.0)
+
+        # Positive benchmarks also include initial_amount
+        for b in res["benchmarks"]:
+            self.assertEqual(b["total_invested"], 160000.0)
+            if b["rate_pct"] > 0:
+                self.assertGreater(b["projected_value"], 160000.0)
+                self.assertEqual(
+                    b["gain"], round(b["projected_value"] - 160000.0, 2)
+                )
+
+    def test_invalid_wealth_inputs_rejected(self) -> None:
+        for kwargs in (
+            {"monthly_saving": -100, "years": 5, "initial_amount": 0},
+            {"monthly_saving": 1000, "years": 0, "initial_amount": 0},
+            {"monthly_saving": 1000, "years": 5, "initial_amount": -1},
+            {"monthly_saving": math.nan, "years": 5, "initial_amount": 0},
+            {"monthly_saving": 1000, "years": 5, "initial_amount": math.inf},
+        ):
+            with self.assertRaises(ValueError):
+                cfo_engine.forecast_wealth_comparison(**kwargs)
+
+    def test_fetch_live_benchmarks_handles_trailing_nan_and_failures(self) -> None:
+        class _FakeSeries:
+            def __init__(self, values, index):
+                self._values = values
+                self.index = index
+
+            @property
+            def empty(self):
+                return len(self._values) == 0
+
+            def dropna(self):
+                pairs = [
+                    (v, i)
+                    for v, i in zip(self._values, self.index)
+                    if v is not None and not (isinstance(v, float) and math.isnan(v))
+                ]
+                return _FakeSeries([p[0] for p in pairs], [p[1] for p in pairs])
+
+            @property
+            def iloc(self):
+                return self
+
+            def __getitem__(self, idx):
+                return self._values[idx]
+
+            def __len__(self):
+                return len(self._values)
+
+        class _FakeDf:
+            def __init__(self, closes, index):
+                self._closes = closes
+                self._index = index
+
+            @property
+            def empty(self):
+                return len(self._closes) == 0
+
+            def __contains__(self, key):
+                return key == "Close"
+
+            def __getitem__(self, key):
+                return _FakeSeries(self._closes, self._index)
+
+        class _FakeTicker:
+            def __init__(self, sym):
+                self.sym = sym
+
+            def history(self, period="5d", timeout=5.0):
+                if self.sym == "NIFTYBEES.NS":
+                    # Trailing NaN when market is closed; must use 250.0
+                    return _FakeDf([250.0, float("nan")], ["2026-12-18", "2026-12-20"])
+                raise RuntimeError("network timeout")
+
+        fake_yf = types.SimpleNamespace(Ticker=_FakeTicker)
+        with patch.dict(sys.modules, {"yfinance": fake_yf}):
+            out = cfo_engine.fetch_live_benchmarks(available_rupees=1000.0, max_retries=1)
+
+        self.assertEqual(out["status"], "partial")
+        nifty, gold = out["quotes"]
+        self.assertEqual(nifty["status"], "ok")
+        self.assertEqual(nifty["price_inr"], 250.0)
+        self.assertEqual(nifty["indicative_units"], 4)
+        self.assertEqual(nifty["quote_timestamp"], "2026-12-18")
+        self.assertEqual(gold["status"], "unavailable")
+        self.assertIsNone(gold["price_inr"])
+        self.assertIsNone(gold["indicative_units"])
+
+    def test_wealth_endpoint_and_frontend_payload(self) -> None:
+        client = TestClient(cfo_app.app)
+        with patch.object(
+            cfo_app,
+            "fetch_live_benchmarks",
+            return_value={
+                "status": "unavailable",
+                "fetched_at": "2026-12-20T00:00:00+00:00",
+                "available_inr": 10000.0,
+                "quotes": [],
+                "disclaimer": "Indicative only.",
+            },
+        ):
+            res = client.post(
+                "/api/forecast/wealth",
+                json={
+                    "monthly_saving": 2500,
+                    "years": 5,
+                    "initial_amount": 10000,
+                    "custom_sip_pct": 0.0,
+                    "available_for_units": 10000,
+                },
+            )
+            self.assertEqual(res.status_code, 200)
+            data = res.json()
+            self.assertEqual(data["wealth"]["total_invested"], 160000.0)
+            custom = [b for b in data["wealth"]["benchmarks"] if "Nifty" in b["name"]][0]
+            self.assertEqual(custom["projected_value"], 160000.0)
+            self.assertEqual(custom["gain"], 0.0)
+
+            bad = client.post(
+                "/api/forecast/wealth",
+                json={"monthly_saving": -1, "years": 5, "initial_amount": 10000},
+            )
+            self.assertEqual(bad.status_code, 422)
+
+        html = client.get("/").text
+        self.assertIn("initial_amount: lumpSum", html)
+        self.assertIn("Market data unavailable", html)
 
 
 if __name__ == "__main__":

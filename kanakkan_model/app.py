@@ -61,11 +61,11 @@ class GoalPayload(BaseModel):
 
 
 class WealthPayload(BaseModel):
-    monthly_saving: float = 5000
-    years: int = 5
-    initial_amount: float = 0
-    custom_sip_pct: float = 12.0
-    available_for_units: float = 10000.0
+    monthly_saving: float = Field(default=5000, ge=0)
+    years: int = Field(default=5, ge=1, le=50)
+    initial_amount: float = Field(default=0, ge=0)
+    custom_sip_pct: float = Field(default=12.0, ge=0, le=100)
+    available_for_units: float = Field(default=10000.0, ge=0)
 
 
 _RATE_LOCK = threading.Lock()
@@ -1239,28 +1239,44 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       <div class="muted" style="margin-top:6px;">${d.disclaimer}</div>`;
   }
   async function runWealth() {
+    const lumpSum = Number(document.getElementById('wAvail').value);
     const res = await fetch('/api/forecast/wealth', {
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({
         monthly_saving: Number(document.getElementById('wMonthly').value),
         years: Number(document.getElementById('wYears').value),
+        initial_amount: lumpSum,
         custom_sip_pct: Number(document.getElementById('wSip').value),
-        available_for_units: Number(document.getElementById('wAvail').value)
+        available_for_units: lumpSum
       })
     });
     const d = await res.json();
-    let html = markup`<table><thead><tr><th>Benchmark</th><th>Rate</th><th>Projected</th><th>Low–High Range</th></tr></thead><tbody>`;
+    if (!res.ok) {
+      document.getElementById('wealthOut').innerHTML = markup`<span class="bad">${d.detail || 'Invalid wealth projection inputs'}</span>`;
+      return;
+    }
+    let html = markup`<div class="muted" style="margin-bottom:8px;">Total Invested (Lump Sum + SIP): <b>₹${d.wealth.total_invested.toLocaleString('en-IN')}</b></div>`;
+    html += markup`<table><thead><tr><th>Benchmark</th><th>Rate</th><th>Projected</th><th>Projected Gain</th><th>Low–High Range</th></tr></thead><tbody>`;
     for (const b of d.wealth.benchmarks) {
-      html += markup`<tr><td>${b.name}</td><td>${b.rate_pct}%</td><td><b>₹${b.projected_value.toLocaleString('en-IN')}</b></td><td class="muted">₹${b.low_estimate.toLocaleString('en-IN')} – ₹${b.high_estimate.toLocaleString('en-IN')}</td></tr>`;
+      html += markup`<tr><td>${b.name}</td><td>${b.rate_pct}%</td><td><b>₹${b.projected_value.toLocaleString('en-IN')}</b></td><td class="ok">+₹${b.gain.toLocaleString('en-IN')}</td><td class="muted">₹${b.low_estimate.toLocaleString('en-IN')} – ₹${b.high_estimate.toLocaleString('en-IN')}</td></tr>`;
     }
     html += markup`</tbody></table><div class="muted" style="margin-top:6px;">${d.wealth.disclaimer}</div>`;
-    if (d.live_benchmarks.quotes.length) {
-      html += markup`<div style="margin-top:12px;"><b>Live Indicative Market Units for ₹${d.live_benchmarks.available_inr}:</b></div>`;
-      for (const q of d.live_benchmarks.quotes) {
-        html += markup`<div class="muted">• ${q.label} (${q.symbol}): ₹${q.price_inr} → ~<b>${q.indicative_units} units</b></div>`;
+    const lb = d.live_benchmarks || {};
+    const quotes = lb.quotes || [];
+    html += markup`<div style="margin-top:12px;"><b>Live Indicative Market Units for ₹${lb.available_inr ?? 0}:</b> <span class="muted">(${lb.status || 'unavailable'})</span></div>`;
+    if (quotes.length) {
+      for (const q of quotes) {
+        if (q.status === 'ok' && q.price_inr !== null && Number.isFinite(q.price_inr)) {
+          const tsLabel = q.quote_timestamp ? ` • as of ${fmtTs(q.quote_timestamp)}` : '';
+          html += markup`<div class="muted">• ${q.label} (${q.symbol}): ₹${q.price_inr} → ~<b>${q.indicative_units} units</b>${tsLabel}</div>`;
+        } else {
+          html += markup`<div class="muted">• ${q.label} (${q.symbol}): <b>Market data unavailable</b></div>`;
+        }
       }
-      html += markup`<div class="muted">${d.live_benchmarks.disclaimer}</div>`;
+    } else {
+      html += markup`<div class="muted">Market data unavailable</div>`;
     }
+    html += markup`<div class="muted">${lb.disclaimer || ''}</div>`;
     document.getElementById('wealthOut').innerHTML = html;
   }
   function fmtTs(ts) {
