@@ -378,6 +378,23 @@ class ModelEnsureAndReuseTests(unittest.TestCase):
         self.assertEqual(pred.status_code, 200)
         self.assertIn(pred.json()["predicted_bucket"], {"need", "want"})
 
+    def test_process_lock_uses_temp_root_and_valid_fcntl_constants(self) -> None:
+        with train._user_process_lock("user_lock_iso"):
+            expected_lock = Path(model_store.ROOT) / "locks" / "user_lock_iso.lock"
+            self.assertTrue(expected_lock.exists())
+
+        calls = []
+        fake_fcntl = types.SimpleNamespace(
+            LOCK_EX=2,
+            LOCK_UN=8,
+            flock=lambda fd, op: calls.append(op),
+        )
+        with patch.object(train, "_IS_WINDOWS", False), \
+             patch.dict(sys.modules, {"fcntl": fake_fcntl}):
+            with train._user_process_lock("user_lock_posix"):
+                pass
+        self.assertEqual(calls, [2, 8])
+
 
 class WealthAndEtfForecastTests(unittest.TestCase):
     def test_zero_return_lump_sum_and_sip_exact_math(self) -> None:

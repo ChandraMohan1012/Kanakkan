@@ -16,7 +16,8 @@ import threading
 from datetime import datetime, timezone
 from typing import Any
 
-from model_store import ROOT, StorageError, _parse_ts, load, publish
+import model_store
+from model_store import StorageError, _parse_ts, load, publish
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, classification_report
@@ -38,14 +39,17 @@ def _get_user_lock(user_id: str) -> threading.Lock:
         return lock
 
 
+_IS_WINDOWS = os.name == "nt"
+
+
 @contextmanager
 def _user_process_lock(user_id: str):
-    lock_dir = Path(ROOT) / "locks"
+    lock_dir = Path(model_store.ROOT) / "locks"
     lock_dir.mkdir(parents=True, exist_ok=True)
     safe_id = "".join(c if c.isalnum() or c in "-_" else "_" for c in user_id)[:128]
     lock_path = lock_dir / f"{safe_id}.lock"
     with open(lock_path, "a+", encoding="utf-8") as fh:
-        if os.name == "nt":
+        if _IS_WINDOWS:
             import msvcrt
 
             msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
@@ -61,7 +65,7 @@ def _user_process_lock(user_id: str):
             try:
                 yield
             finally:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UNLCK)
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 def build_feature_text(
