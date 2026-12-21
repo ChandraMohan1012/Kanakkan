@@ -72,7 +72,7 @@ jobs:
 
     defaults:
       run:
-        working-directory: kanakkan_model
+        working-directory: kanakkan/kanakkan_model
 
     steps:
       - name: Checkout repository

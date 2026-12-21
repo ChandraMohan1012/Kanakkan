@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import threading
 import time
@@ -13,7 +14,7 @@ import model_store
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from supabase_loader import refresh_session
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from cfo_engine import (
     fetch_live_benchmarks,
@@ -42,12 +43,29 @@ class AuthPayload(BaseModel):
 
 class PredictPayload(BaseModel):
     payee: str = Field(..., min_length=1, max_length=120)
-    amount_inr: float = Field(..., gt=0)
+    amount_inr: float = Field(..., gt=0, allow_inf_nan=False)
     hour: int = Field(default=12, ge=0, le=23)
     is_weekend: bool = False
     upi_vpa: str | None = Field(default=None, max_length=160)
     email: str | None = None
     password: str | None = None
+
+    @field_validator("payee")
+    @classmethod
+    def _validate_payee(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Please enter a payee name.")
+        if len(cleaned) > 120:
+            raise ValueError("Payee name must be 120 characters or fewer.")
+        return cleaned
+
+    @field_validator("amount_inr")
+    @classmethod
+    def _validate_amount(cls, value: float) -> float:
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError("Please enter an amount greater than zero.")
+        return value
 
 
 class GoalPayload(BaseModel):
@@ -920,7 +938,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             <input id="pHour" type="number" value="16" min="0" max="23" />
           </div>
           <div>
-            <button onclick="testPredict()">Predict</button>
+            <button id="predictBtn" onclick="testPredict()">Predict</button>
           </div>
         </div>
       </div>
@@ -1237,24 +1255,143 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     }
     document.getElementById('homeRecentList').innerHTML = html || '<div class="muted">No transactions synced yet.</div>';
   }
+  const _FIELD_ERROR_MESSAGES = {
+    payee: 'Please enter a payee name.',
+    amount_inr: 'Please enter an amount greater than zero.',
+    hour: 'Please enter an hour between 0 and 23.',
+    monthly_saving: 'Please enter a monthly saving amount of 0 or more.',
+    years: 'Please enter a duration between 1 and 50 years.',
+    initial_amount: 'Please enter a lump sum amount of 0 or more.',
+    custom_sip_pct: 'Please enter a SIP return between 0% and 100%.',
+    available_for_units: 'Please enter a valid amount of 0 or more.'
+  };
+  function setBadMessage(el, message) {
+    if (!el) return;
+    if (typeof document.createElement === 'function' && typeof el.replaceChildren === 'function') {
+      const span = document.createElement('span');
+      span.className = 'bad';
+      span.textContent = message;
+      el.replaceChildren(span);
+      return;
+    }
+    el.innerHTML = markup`<span class="bad">${message}</span>`;
+  }
+  function _formatValidationItem(err) {
+    if (typeof err === 'string') return err.trim();
+    if (!err || typeof err !== 'object') return '';
+    if (Array.isArray(err.loc)) {
+      for (let i = err.loc.length - 1; i >= 0; i--) {
+        const part = err.loc[i];
+        if (typeof part === 'string' && _FIELD_ERROR_MESSAGES[part]) {
+          return _FIELD_ERROR_MESSAGES[part];
+        }
+      }
+    }
+    if (typeof err.msg === 'string' && err.msg.trim()) {
+      return err.msg.trim().replace(/^Value error,\\s*/i, '');
+    }
+    return '';
+  }
+  function formatApiError(payload, fallback = 'Request failed. Please check your input and try again.') {
+    if (typeof payload === 'string') return payload.trim() || fallback;
+    if (!payload || typeof payload !== 'object') return fallback;
+    const detail = payload.detail !== undefined ? payload.detail : (payload.message !== undefined ? payload.message : payload);
+    if (typeof detail === 'string') return detail.trim() || fallback;
+    if (Array.isArray(detail)) {
+      const seen = new Set();
+      const msgs = [];
+      for (const item of detail) {
+        const formatted = _formatValidationItem(item);
+        if (formatted && !seen.has(formatted)) {
+          seen.add(formatted);
+          msgs.push(formatted);
+        }
+      }
+      return msgs.length ? msgs.join(' ') : fallback;
+    }
+    if (detail && typeof detail === 'object') {
+      const single = _formatValidationItem(detail);
+      if (single) return single;
+    }
+    return fallback;
+  }
+  async function readErrorResponse(res, fallback = 'Request failed. Please try again.') {
+    try {
+      const text = typeof res.text === 'function' ? await res.text() : '';
+      if (text) {
+        try {
+          return formatApiError(JSON.parse(text), fallback);
+        } catch (_) {
+          return fallback;
+        }
+      }
+      if (typeof res.json === 'function') {
+        return formatApiError(await res.json(), fallback);
+      }
+    } catch (_) {}
+    return fallback;
+  }
   async function testPredict() {
     const out = document.getElementById('predResult');
-    try { await ensureAuth(); } catch (e) { out.innerHTML = markup`<span class="bad">${e.message}</span>`; return; }
-    const res = await authFetch('/api/predict', {
-      method:'POST',
-      body: JSON.stringify({
-        payee: document.getElementById('pPayee').value,
-        amount_inr: Number(document.getElementById('pAmt').value || 0),
-        hour: Number(document.getElementById('pHour').value || 12)
-      })
-    });
-    const d = await res.json();
-    if (!res.ok) { out.innerHTML = markup`<span class="bad">${d.detail}</span>`; return; }
-    const probs = Object.entries(d.probabilities || {})
-      .sort((a, b) => b[1] - a[1])
-      .map(([k, v]) => `${k.toUpperCase()} ${v}%`)
-      .join(' • ');
-    out.innerHTML = markup`<span class="pill">Predicted: ${d.predicted_bucket.toUpperCase()} (${d.confidence_pct}%)</span><div style="margin-top:8px;font-size:12.5px;color:#CCFBF1;">${probs}</div>`;
+    const btn = document.getElementById('predictBtn');
+    out.textContent = '';
+
+    const payee = String(document.getElementById('pPayee').value ?? '').trim();
+    const rawAmt = String(document.getElementById('pAmt').value ?? '').trim();
+    const rawHour = String(document.getElementById('pHour').value ?? '').trim();
+
+    if (!payee) {
+      setBadMessage(out, 'Please enter a payee name.');
+      return;
+    }
+    const amountInr = Number(rawAmt);
+    if (!rawAmt || !Number.isFinite(amountInr) || amountInr <= 0) {
+      setBadMessage(out, 'Please enter an amount greater than zero.');
+      return;
+    }
+    const hour = Number(rawHour);
+    if (!rawHour || !Number.isInteger(hour) || hour < 0 || hour > 23) {
+      setBadMessage(out, 'Please enter an hour between 0 and 23.');
+      return;
+    }
+
+    if (btn) btn.disabled = true;
+    out.textContent = 'Predicting...';
+    try {
+      await ensureAuth();
+      const res = await authFetch('/api/predict', {
+        method:'POST',
+        body: JSON.stringify({
+          payee,
+          amount_inr: amountInr,
+          hour
+        })
+      });
+      if (!res.ok) {
+        const errMsg = await readErrorResponse(res, 'Could not predict category. Please try again.');
+        setBadMessage(out, errMsg);
+        return;
+      }
+      let d;
+      try {
+        d = await res.json();
+      } catch (_) {
+        setBadMessage(out, 'Received an unexpected response from the server.');
+        return;
+      }
+      const probs = Object.entries(d.probabilities || {})
+        .sort((a, b) => b[1] - a[1])
+        .map(([k, v]) => `${k.toUpperCase()} ${v}%`)
+        .join(' • ');
+      out.innerHTML = markup`<span class="pill">Predicted: ${d.predicted_bucket.toUpperCase()} (${d.confidence_pct}%)</span><div style="margin-top:8px;font-size:12.5px;color:#CCFBF1;">${probs}</div>`;
+    } catch (e) {
+      const msg = (e && typeof e.message === 'string' && e.message.trim() && !/fetch|network|json|unexpected/i.test(e.message))
+        ? e.message.trim()
+        : 'Unable to reach prediction service. Please try again.';
+      setBadMessage(out, msg);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
   async function runGoal() {
     const res = await fetch('/api/forecast/goal', {
@@ -1288,11 +1425,11 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         available_for_units: lumpSum
       })
     });
-    const d = await res.json();
     if (!res.ok) {
-      document.getElementById('wealthOut').innerHTML = markup`<span class="bad">${d.detail || 'Invalid wealth projection inputs'}</span>`;
+      setBadMessage(document.getElementById('wealthOut'), await readErrorResponse(res, 'Invalid wealth projection inputs.'));
       return;
     }
+    const d = await res.json();
     let html = markup`<div class="muted" style="margin-bottom:8px;">Total Invested (Lump Sum + SIP): <b>₹${d.wealth.total_invested.toLocaleString('en-IN')}</b></div>`;
     html += markup`<table><thead><tr><th>Benchmark</th><th>Rate</th><th>Projected</th><th>Projected Gain</th><th>Low–High Range</th></tr></thead><tbody>`;
     for (const b of d.wealth.benchmarks) {
@@ -1330,11 +1467,11 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     const res = await authFetch('/api/monitor', {
       method: 'POST', body: JSON.stringify({})
     });
-    const d = await res.json();
     if (!res.ok) {
-      document.getElementById('monSyncMeta').innerHTML = markup`<span class="bad">${d.detail || 'Monitor error'}</span>`;
+      setBadMessage(document.getElementById('monSyncMeta'), await readErrorResponse(res, 'Monitor error.'));
       return;
     }
+    const d = await res.json();
     document.getElementById('monSyncMeta').innerHTML = markup`Last synced: <b>${fmtTs(d.last_synced_at)}</b> • <span class="muted">${d.audit.stale_note}</span>`;
     const h = d.capture_health;
     const parsePct = h.parse_success_pct !== null ? `${h.parse_success_pct}% (${h.parsed_count}/${h.parsed_count + h.unreadable_count})` : 'N/A (0/0)';

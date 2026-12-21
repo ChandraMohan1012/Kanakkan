@@ -395,6 +395,52 @@ class ModelEnsureAndReuseTests(unittest.TestCase):
                 pass
         self.assertEqual(calls, [2, 8])
 
+    def test_predict_server_validation_and_recovery(self) -> None:
+        snap = _make_snapshot(user_id="user_val_1")
+        client = TestClient(cfo_app.app)
+        with patch("train.fetch_real_user_snapshot", return_value=snap):
+            r_init = client.post("/api/model/ensure", headers={"Authorization": "Bearer tok"})
+            self.assertEqual(r_init.status_code, 200)
+
+        with patch("app.authenticate_user", return_value=(None, "user_val_1", "reuse@example.com", "tok")):
+            # Invalid amounts: negative, zero, missing, non-finite
+            for bad_amt in (-100, 0, None, "NaN", "Infinity"):
+                payload = {"payee": "Kailash", "hour": 16}
+                if bad_amt is not None:
+                    payload["amount_inr"] = bad_amt
+                res = client.post("/api/predict", headers={"Authorization": "Bearer tok"}, json=payload)
+                self.assertEqual(res.status_code, 422, f"Expected 422 for amount={bad_amt}")
+                self.assertNotIn("predicted_bucket", res.json())
+
+            # Invalid hours: -1, 24, 25, fractional, null
+            for bad_hr in (-1, 24, 25, 12.5, None):
+                res = client.post(
+                    "/api/predict",
+                    headers={"Authorization": "Bearer tok"},
+                    json={"payee": "Kailash", "amount_inr": 100, "hour": bad_hr},
+                )
+                self.assertEqual(res.status_code, 422, f"Expected 422 for hour={bad_hr}")
+                self.assertNotIn("predicted_bucket", res.json())
+
+            # Invalid payees: empty, whitespace-only, missing
+            for bad_payee in ("", "   ", None):
+                payload = {"amount_inr": 100, "hour": 16}
+                if bad_payee is not None:
+                    payload["payee"] = bad_payee
+                res = client.post("/api/predict", headers={"Authorization": "Bearer tok"}, json=payload)
+                self.assertEqual(res.status_code, 422, f"Expected 422 for payee={bad_payee!r}")
+                self.assertNotIn("predicted_bucket", res.json())
+
+            # Valid boundary hours (0 and 23) and recovery after errors
+            for ok_hr in (0, 23):
+                res = client.post(
+                    "/api/predict",
+                    headers={"Authorization": "Bearer tok"},
+                    json={"payee": "Bus", "amount_inr": 20, "hour": ok_hr},
+                )
+                self.assertEqual(res.status_code, 200)
+                self.assertIn(res.json()["predicted_bucket"], {"need", "want"})
+
 
 class WealthAndEtfForecastTests(unittest.TestCase):
     def test_zero_return_lump_sum_and_sip_exact_math(self) -> None:
