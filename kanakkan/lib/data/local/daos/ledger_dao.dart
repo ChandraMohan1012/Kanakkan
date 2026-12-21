@@ -711,6 +711,24 @@ class LedgerDao {
     );
   }
 
+  Future<void> updateAccountDetails({
+    required String accountId,
+    required String name,
+    String? last4,
+    required int balancePaise,
+  }) async {
+    final cleanLast4 = last4?.trim();
+    await (db.update(db.accounts)..where((a) => a.id.equals(accountId))).write(
+      AccountsCompanion(
+        name: Value(name.trim()),
+        last4: Value(cleanLast4 == null || cleanLast4.isEmpty ? null : cleanLast4),
+        balancePaise: Value(balancePaise),
+        updatedAt: Value(DateTime.now()),
+        isSynced: const Value(false),
+      ),
+    );
+  }
+
   /// Clears all user-specific local records on sign-out so a different user
   /// signing in on the same device starts clean without mixing data.
   Future<void> clearLocalUserData() async {
@@ -1257,6 +1275,70 @@ class LedgerDao {
     String? upiVpa,
     int? reportedBalancePaise,
     bool isAtmWithdrawal = false,
+  }) {
+    return _recordAutoCapturedBankTransaction(
+      bankName: bankName,
+      type: type,
+      amountPaise: amountPaise,
+      payee: payee,
+      timestamp: timestamp,
+      dedupeHash: dedupeHash,
+      rawSms: rawSms,
+      last4: last4,
+      upiVpa: upiVpa,
+      reportedBalancePaise: reportedBalancePaise,
+      isAtmWithdrawal: isAtmWithdrawal,
+      crossSourceWindow: const Duration(minutes: 3),
+      crossSources: const ['gpay', 'upi_notif', 'phonepe', 'paytm'],
+    );
+  }
+
+  /// Atomically records a parsed bank alert email transaction with multi-source
+  /// deduplication across SMS, UPI notifications, and previously synced emails.
+  Future<bool> recordEmailTransaction({
+    required String bankName,
+    required String type,
+    required int amountPaise,
+    required String payee,
+    required DateTime timestamp,
+    required String dedupeHash,
+    String? last4,
+    String? upiVpa,
+    int? reportedBalancePaise,
+    bool isAtmWithdrawal = false,
+  }) {
+    return _recordAutoCapturedBankTransaction(
+      bankName: bankName,
+      type: type,
+      amountPaise: amountPaise,
+      payee: payee,
+      timestamp: timestamp,
+      dedupeHash: dedupeHash,
+      note: 'Gmail alert ($bankName)',
+      last4: last4,
+      upiVpa: upiVpa,
+      reportedBalancePaise: reportedBalancePaise,
+      isAtmWithdrawal: isAtmWithdrawal,
+      crossSourceWindow: const Duration(minutes: 5),
+      crossSources: const ['sms', 'gpay', 'upi_notif', 'phonepe', 'paytm'],
+    );
+  }
+
+  Future<bool> _recordAutoCapturedBankTransaction({
+    required String bankName,
+    required String type,
+    required int amountPaise,
+    required String payee,
+    required DateTime timestamp,
+    required String dedupeHash,
+    required Duration crossSourceWindow,
+    required List<String> crossSources,
+    String? rawSms,
+    String? note,
+    String? last4,
+    String? upiVpa,
+    int? reportedBalancePaise,
+    bool isAtmWithdrawal = false,
   }) async {
     final now = DateTime.now();
 
@@ -1266,15 +1348,15 @@ class LedgerDao {
       )..where((t) => t.dedupeHash.equals(dedupeHash))).getSingleOrNull();
       if (existingTxn != null) return false;
 
-      // Cross-source dedupe: if GPay/UPI notification logged the same amount+type within +-3 min
-      // with compatible payee, skip duplicate (prevents merging two distinct payees).
-      final windowStart = timestamp.subtract(const Duration(minutes: 3));
-      final windowEnd = timestamp.add(const Duration(minutes: 3));
+      // Cross-source dedupe: if another capture channel already logged the same
+      // amount+type within the window with a compatible payee/VPA, skip duplicate.
+      final windowStart = timestamp.subtract(crossSourceWindow);
+      final windowEnd = timestamp.add(crossSourceWindow);
       final recentSame =
           await (db.select(db.transactions)..where(
                 (t) =>
                     t.isDeleted.equals(false) &
-                    t.source.isIn(['gpay', 'upi_notif']) &
+                    t.source.isIn(crossSources) &
                     t.type.equals(type) &
                     t.amountPaise.equals(amountPaise) &
                     t.timestamp.isBiggerOrEqualValue(windowStart) &
@@ -1447,6 +1529,7 @@ class LedgerDao {
               categoryId: Value(categoryId),
               bucket: Value(bucket),
               source: 'sms',
+              note: Value(note),
               upiVpa: Value(upiVpa),
               rawSms: Value(rawSms),
               dedupeHash: Value(dedupeHash),

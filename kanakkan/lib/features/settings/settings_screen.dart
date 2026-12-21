@@ -8,12 +8,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../../core/constants/bank_catalog.dart';
 import '../../core/utils/currency_utils.dart';
 import '../../data/local/app_database.dart';
 import '../../data/local/daos/ledger_dao.dart';
 import '../../providers/ledger_providers.dart';
 import '../../providers/theme_provider.dart';
 import '../cycles/salary_goal_sheet.dart';
+import '../onboarding/widgets/bank_setup_guide_sheet.dart';
 import 'cloud_sync_screen.dart';
 import 'manage_categories_screen.dart';
 import 'unreadable_sms_screen.dart';
@@ -159,20 +161,50 @@ class SettingsScreen extends ConsumerWidget {
     WidgetRef ref,
     Account account,
   ) async {
+    final nameCtrl = TextEditingController(text: account.name);
+    final last4Ctrl = TextEditingController(text: account.last4 ?? '');
     final balCtrl = TextEditingController(
       text: (account.balancePaise / 100).toStringAsFixed(2),
     );
     final saved = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('Edit ${account.name} Balance'),
-        content: TextField(
-          controller: balCtrl,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(
-            labelText: 'Actual Balance',
-            prefixText: '₹ ',
-          ),
+        title: Text('Configure ${account.name}'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (!account.isCash) ...[
+              TextField(
+                controller: nameCtrl,
+                textCapitalization: TextCapitalization.words,
+                decoration: const InputDecoration(
+                  labelText: 'Bank Name',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: last4Ctrl,
+                keyboardType: TextInputType.number,
+                inputFormatters: [
+                  FilteringTextInputFormatter.digitsOnly,
+                  LengthLimitingTextInputFormatter(4),
+                ],
+                decoration: const InputDecoration(
+                  labelText: 'Last 4 digits (for SMS/Email matching)',
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+            TextField(
+              controller: balCtrl,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(
+                labelText: 'Actual Balance',
+                prefixText: '₹ ',
+              ),
+            ),
+          ],
         ),
         actions: [
           TextButton(
@@ -189,11 +221,23 @@ class SettingsScreen extends ConsumerWidget {
 
     if (saved == true) {
       final nextPaise = CurrencyUtils.parseRupeesToPaise(balCtrl.text);
-      await ref.read(ledgerDaoProvider).updateAccountBalance(
-            accountId: account.id,
-            balancePaise: nextPaise,
-          );
+      if (account.isCash) {
+        await ref.read(ledgerDaoProvider).updateAccountBalance(
+              accountId: account.id,
+              balancePaise: nextPaise,
+            );
+      } else {
+        final nextName = nameCtrl.text.trim();
+        await ref.read(ledgerDaoProvider).updateAccountDetails(
+              accountId: account.id,
+              name: nextName.isEmpty ? account.name : nextName,
+              last4: last4Ctrl.text.trim(),
+              balancePaise: nextPaise,
+            );
+      }
     }
+    nameCtrl.dispose();
+    last4Ctrl.dispose();
     balCtrl.dispose();
   }
 
@@ -265,9 +309,18 @@ class SettingsScreen extends ConsumerWidget {
                           ),
                           style: const TextStyle(fontWeight: FontWeight.w700),
                         ),
+                        if (!a.isCash)
+                          IconButton(
+                            icon: const Icon(Icons.help_outline_rounded, size: 18),
+                            tooltip: 'Bank setup guide',
+                            onPressed: () => showBankSetupGuideSheet(
+                              ctx,
+                              BankCatalog.findByName(a.name) ?? BankCatalog.other,
+                            ),
+                          ),
                         IconButton(
                           icon: const Icon(Icons.edit_outlined, size: 18),
-                          tooltip: 'Edit balance',
+                          tooltip: 'Configure account',
                           onPressed: () =>
                               _editAccountBalanceDialog(ctx, sheetRef, a),
                         ),
@@ -493,6 +546,7 @@ class SettingsScreen extends ConsumerWidget {
     final unreadable =
         ref.watch(pendingUnreadableSmsProvider).asData?.value ?? const [];
     final sync = ref.watch(supabaseSyncProvider);
+    final gmailAccount = ref.watch(gmailAccountProvider).asData?.value;
     final themeMode = ref.watch(themeModeProvider);
 
     final userName = (settings?.userName.trim().isNotEmpty ?? false)
@@ -756,6 +810,125 @@ class SettingsScreen extends ConsumerWidget {
                         await ref
                             .read(smsBridgeProvider)
                             .openNotificationSettings();
+                      },
+                    ),
+                    const _ThinDivider(),
+                    _SettingsRow(
+                      icon: Icons.mail_outline_rounded,
+                      title: 'Gmail Bank Alerts',
+                      trailingText: gmailAccount?.email ?? 'Connect',
+                      onTap: () async {
+                        final messenger = ScaffoldMessenger.of(context);
+                        final auth = ref.read(gmailAuthClientProvider);
+                        try {
+                          if (gmailAccount != null) {
+                            final disconnect = await showDialog<bool>(
+                              context: context,
+                              builder: (ctx) => AlertDialog(
+                                title: const Text('Disconnect Gmail?'),
+                                content: Text(
+                                  'Connected as ${gmailAccount.email}. Disconnect read-only bank alert access?',
+                                ),
+                                actions: [
+                                  TextButton(
+                                    onPressed: () =>
+                                        Navigator.of(ctx).pop(false),
+                                    child: const Text('Cancel'),
+                                  ),
+                                  FilledButton(
+                                    onPressed: () =>
+                                        Navigator.of(ctx).pop(true),
+                                    child: const Text('Disconnect'),
+                                  ),
+                                ],
+                              ),
+                            );
+                            if (disconnect == true) {
+                              await auth.disconnect();
+                              ref.invalidate(gmailAccountProvider);
+                              messenger.showSnackBar(
+                                const SnackBar(
+                                  content: Text('Gmail disconnected.'),
+                                ),
+                              );
+                            }
+                          } else {
+                            final connected = await auth.connect();
+                            ref.invalidate(gmailAccountProvider);
+                            messenger.showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Gmail connected: ${connected.email}',
+                                ),
+                              ),
+                            );
+                          }
+                        } catch (e) {
+                          messenger.showSnackBar(
+                            SnackBar(
+                              content: Text('Gmail sign-in failed: $e'),
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                    const _ThinDivider(),
+                    _SettingsRow(
+                      icon: Icons.verified_outlined,
+                      title: 'Verify Transaction Capture',
+                      onTap: () async {
+                        final smsGranted = await ref
+                            .read(smsBridgeProvider)
+                            .checkPermissions();
+                        final gmail = await ref
+                            .read(gmailAuthClientProvider)
+                            .currentAccount();
+                        String emailResult = 'Not connected';
+                        if (gmail != null) {
+                          try {
+                            final summary = await ref
+                                .read(gmailSyncServiceProvider)
+                                .syncToLedger(
+                                  dao: ref.read(ledgerDaoProvider),
+                                  minTrackingAt: settings?.trackingStartAt,
+                                  promptIfNecessary: true,
+                                );
+                            emailResult =
+                                'Scanned ${summary.fetchedCount} • Imported ${summary.importedCount} • Deduped ${summary.deduplicatedCount}';
+                          } catch (e) {
+                            emailResult = 'Sync error: $e';
+                          }
+                        }
+                        if (!context.mounted) return;
+                        await showDialog<void>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: const Text('Capture Verification'),
+                            content: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Bank SMS Permission: ${smsGranted ? 'Granted' : 'Not granted'}',
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Gmail Alerts (${gmail?.email ?? 'Disconnected'}): $emailResult',
+                                ),
+                                const SizedBox(height: 6),
+                                const Text(
+                                  'UPI Notifications: Managed in GPay / PhonePe Access.',
+                                ),
+                              ],
+                            ),
+                            actions: [
+                              FilledButton(
+                                onPressed: () => Navigator.of(ctx).pop(),
+                                child: const Text('Done'),
+                              ),
+                            ],
+                          ),
+                        );
                       },
                     ),
                     if (accounts.isNotEmpty) ...[

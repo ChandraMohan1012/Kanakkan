@@ -1,8 +1,11 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../data/local/app_database.dart';
 import '../data/local/daos/ledger_dao.dart';
 import '../data/remote/supabase_sync_service.dart';
+import '../email/gmail_auth_service.dart';
+import '../email/gmail_sync_service.dart';
 import '../logic/cycle_analytics.dart';
 import '../sms/sms_bridge_service.dart';
 import '../sms/sms_parser.dart';
@@ -73,6 +76,21 @@ final smsBridgeProvider = Provider<SmsBridgeService>((ref) {
 
 final supabaseSyncProvider = Provider<SupabaseSyncService>((ref) {
   return SupabaseSyncService(dao: ref.watch(ledgerDaoProvider));
+});
+
+final gmailAuthClientProvider = Provider<GmailAuthClient>((ref) {
+  return GoogleSignInGmailAuthClient();
+});
+
+final gmailAccountProvider = FutureProvider<GmailAccountInfo?>((ref) {
+  return ref.watch(gmailAuthClientProvider).currentAccount();
+});
+
+final gmailSyncServiceProvider = Provider<GmailSyncService>((ref) {
+  return GmailSyncService(
+    authClient: ref.watch(gmailAuthClientProvider),
+    secureStorage: const FlutterSecureStorage(),
+  );
 });
 
 final totalBalancePaiseProvider = Provider<int>((ref) {

@@ -2,15 +2,18 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/constants/bank_catalog.dart';
 import '../../core/utils/currency_utils.dart';
 import '../../data/local/daos/ledger_dao.dart';
 import '../../data/remote/supabase_sync_service.dart';
 import '../../providers/ledger_providers.dart';
+import 'widgets/bank_setup_guide_sheet.dart';
 
 class _BankFormEntry {
   final TextEditingController nameController = TextEditingController();
   final TextEditingController last4Controller = TextEditingController();
   final TextEditingController balanceController = TextEditingController();
+  BankProfile? selectedBank;
 
   void dispose() {
     nameController.dispose();
@@ -590,11 +593,15 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
   Widget _buildBankCard(int index, ThemeData theme) {
     final entry = _banks[index];
+    final bankChoices = [...BankCatalog.supportedBanks, BankCatalog.other];
+    final matchedBank = entry.selectedBank;
+
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
@@ -619,6 +626,46 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                   ),
               ],
             ),
+            const SizedBox(height: 8),
+            Text(
+              'Quick Pick Bank',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 6),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final bank in bankChoices)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: Text(
+                          bank.id == 'other' ? 'Other' : bank.shortName,
+                        ),
+                        selected: matchedBank?.id == bank.id,
+                        onSelected: (selected) {
+                          if (!selected) return;
+                          setState(() {
+                            entry.selectedBank = bank;
+                            if (bank.id != 'other') {
+                              entry.nameController.text = bank.shortName;
+                            } else {
+                              final current = entry.nameController.text.trim();
+                              if (BankCatalog.findByName(current) != null) {
+                                entry.nameController.clear();
+                              }
+                            }
+                          });
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
             const SizedBox(height: 10),
             TextFormField(
               controller: entry.nameController,
@@ -627,6 +674,14 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                 labelText: 'Bank Name',
                 hintText: 'e.g., Canara Bank, HDFC',
               ),
+              onChanged: (value) {
+                final auto = BankCatalog.findByName(value);
+                final next = auto ??
+                    (value.trim().isEmpty ? null : BankCatalog.other);
+                if (next?.id != entry.selectedBank?.id) {
+                  setState(() => entry.selectedBank = next);
+                }
+              },
               validator: (value) {
                 final hasBalance =
                     entry.balanceController.text.trim().isNotEmpty;
@@ -677,6 +732,40 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                 ),
               ],
             ),
+            if (matchedBank != null) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primaryContainer
+                      .withValues(alpha: 0.35),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.auto_awesome_outlined,
+                      size: 18,
+                      color: theme.colorScheme.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        matchedBank.captureSummary,
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    TextButton(
+                      onPressed: () =>
+                          showBankSetupGuideSheet(context, matchedBank),
+                      child: const Text('Setup Guide'),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ],
         ),
       ),

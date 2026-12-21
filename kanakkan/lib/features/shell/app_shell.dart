@@ -25,6 +25,8 @@ class _AppShellState extends ConsumerState<AppShell>
     with WidgetsBindingObserver {
   int _currentIndex = 0;
   Timer? _syncDebounce;
+  DateTime? _lastGmailSyncAt;
+  bool _gmailSyncInFlight = false;
 
   @override
   void initState() {
@@ -32,6 +34,7 @@ class _AppShellState extends ConsumerState<AppShell>
     WidgetsBinding.instance.addObserver(this);
     FeatureUsageTracker.instance.record('home');
     _initSmsBridge();
+    _triggerAutoGmailSync();
     _triggerAutoSync();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkQuickSpendLaunch();
@@ -50,10 +53,36 @@ class _AppShellState extends ConsumerState<AppShell>
     if (state == AppLifecycleState.resumed) {
       ref.invalidate(cycleSummaryProvider);
       _initSmsBridge();
+      _triggerAutoGmailSync();
       _triggerAutoSync();
       _checkQuickSpendLaunch();
     } else if (state == AppLifecycleState.paused) {
       _triggerAutoSync();
+    }
+  }
+
+  Future<void> _triggerAutoGmailSync() async {
+    if (_gmailSyncInFlight) return;
+    final now = DateTime.now();
+    if (_lastGmailSyncAt != null &&
+        now.difference(_lastGmailSyncAt!) < const Duration(minutes: 5)) {
+      return;
+    }
+    _gmailSyncInFlight = true;
+    try {
+      final account = await ref.read(gmailAuthClientProvider).currentAccount();
+      if (account == null || !mounted) return;
+      final dao = ref.read(ledgerDaoProvider);
+      final settings = await dao.watchSettings().first;
+      await ref.read(gmailSyncServiceProvider).syncToLedger(
+            dao: dao,
+            minTrackingAt: settings?.trackingStartAt,
+          );
+      _lastGmailSyncAt = DateTime.now();
+    } catch (_) {
+      // Silent background email sync: never disrupt Home UI.
+    } finally {
+      _gmailSyncInFlight = false;
     }
   }
 
