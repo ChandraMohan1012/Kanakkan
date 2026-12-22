@@ -74,16 +74,22 @@ class _AppShellState extends ConsumerState<AppShell>
       if (!authClient.isConfigured) return;
       final account = await authClient.currentAccount();
       if (account == null || !mounted) return;
-      final dao = ref.read(ledgerDaoProvider);
-      final settings = await dao.watchSettings().first;
       final kanakkanUserId =
           ref.read(supabaseSyncProvider).currentUser?.id ?? 'local_user';
-      await ref.read(gmailSyncServiceProvider).syncToLedger(
-            dao: dao,
-            kanakkanUserId: kanakkanUserId,
-            gmailEmail: account.email,
-            minTrackingAt: settings?.trackingStartAt,
-          );
+      final syncService = ref.read(gmailSyncServiceProvider);
+      final allowed = await syncService.isAutoImportEnabled(
+        kanakkanUserId: kanakkanUserId,
+        gmailEmail: account.email,
+      );
+      if (!allowed || !mounted) return;
+      final dao = ref.read(ledgerDaoProvider);
+      final settings = await dao.watchSettings().first;
+      await syncService.syncToLedger(
+        dao: dao,
+        kanakkanUserId: kanakkanUserId,
+        gmailEmail: account.email,
+        minTrackingAt: settings?.trackingStartAt,
+      );
       _lastGmailSyncAt = DateTime.now();
     } catch (_) {
       // Silent background email sync: never disrupt Home UI.

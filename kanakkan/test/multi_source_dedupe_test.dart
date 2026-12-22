@@ -167,6 +167,10 @@ void main() {
               'headers': [
                 {'name': 'From', 'value': 'alerts@hdfcbank.net'},
                 {'name': 'Subject', 'value': 'UPI Debit Alert'},
+                {
+                  'name': 'Authentication-Results',
+                  'value': 'mx.google.com; dmarc=pass header.from=hdfcbank.net',
+                },
               ],
               'body': {'data': encoded},
             },
@@ -187,6 +191,7 @@ void main() {
       dao: dao,
       kanakkanUserId: 'uid-1',
       minTrackingAt: ts.subtract(const Duration(hours: 1)),
+      requireOptIn: false,
     );
     expect(firstRun.fetchedCount, 1);
     expect(firstRun.importedCount, 1);
@@ -198,6 +203,7 @@ void main() {
       dao: dao,
       kanakkanUserId: 'uid-1',
       minTrackingAt: ts.subtract(const Duration(hours: 1)),
+      requireOptIn: false,
     );
     expect(secondRun.importedCount, 0);
     expect(secondRun.deduplicatedCount, 1);
@@ -215,5 +221,98 @@ void main() {
     expect(updated.name, 'HDFC Salary');
     expect(updated.last4, '5678');
     expect(updated.balancePaise, 90000);
+  });
+
+  test('enforces canonical bank + exact last4 matching and persistent review queue',
+      () async {
+    final ts = DateTime.utc(2026, 12, 21, 9, 30).toLocal();
+    // Add an SBI account with the exact same last4 (1234)
+    await dao.addAccount(
+      const BankSetupInput(name: 'SBI', last4: '1234', balancePaise: 200000),
+    );
+
+    // Wrong bank (Canara Bank) with unique last4 1234 -> must route to review
+    final wrongBank = await dao.recordEmailTransaction(
+      bankName: 'Canara Bank',
+      type: 'debit',
+      amountPaise: 10000,
+      payee: 'Coffee',
+      timestamp: ts,
+      dedupeHash: 'email:scope:wrong-bank',
+      last4: '1234',
+    );
+    expect(wrongBank, EmailRecordOutcome.review);
+
+    // Partial suffix -> must route to review
+    final partialSuffix = await dao.recordEmailTransaction(
+      bankName: 'HDFC Bank',
+      type: 'debit',
+      amountPaise: 10000,
+      payee: 'Coffee',
+      timestamp: ts,
+      dedupeHash: 'email:scope:partial',
+      last4: '234',
+    );
+    expect(partialSuffix, EmailRecordOutcome.review);
+
+    // Alias match (HDFCBK) + exact 1234 -> matches HDFC Bank (not SBI)
+    final aliasMatch = await dao.recordEmailTransaction(
+      bankName: 'HDFCBK',
+      type: 'debit',
+      amountPaise: 10000,
+      payee: 'Coffee',
+      timestamp: ts,
+      dedupeHash: 'email:scope:alias-hdfc',
+      last4: '1234',
+    );
+    expect(aliasMatch, EmailRecordOutcome.inserted);
+
+    final accounts = await dao.watchAccounts().first;
+    expect(accounts.firstWhere((a) => a.name == 'HDFC Bank').balancePaise, 90000);
+    expect(accounts.firstWhere((a) => a.name == 'SBI').balancePaise, 200000);
+
+    // Persistent review queue: upsert, user isolation, and idempotent approval
+    await dao.upsertEmailReviewItem(
+      ownerScope: 'scope-user-1',
+      messageId: 'rev-1',
+      bankName: 'SBI',
+      senderDomain: 'sbi.co.in',
+      type: 'debit',
+      amountPaise: 5000,
+      last4: null,
+      payee: 'Metro',
+      reason: 'Missing account suffix',
+      transactionTimestamp: ts.add(const Duration(minutes: 5)),
+      receivedAt: ts.add(const Duration(minutes: 6)),
+    );
+
+    final user1Items = await dao.watchPendingEmailReviewItems('scope-user-1').first;
+    final user2Items = await dao.watchPendingEmailReviewItems('scope-user-2').first;
+    expect(user1Items, hasLength(1));
+    expect(user2Items, isEmpty);
+
+    final approved = await dao.approveEmailReviewItem(
+      id: user1Items.first.id,
+      ownerScope: 'scope-user-1',
+      overrideLast4: '1234',
+    );
+    expect(approved, EmailRecordOutcome.inserted);
+    expect(await dao.watchPendingEmailReviewItems('scope-user-1').first, isEmpty);
+
+    // Re-upserting same already-approved messageId must not resurrect it
+    await dao.upsertEmailReviewItem(
+      ownerScope: 'scope-user-1',
+      messageId: 'rev-1',
+      bankName: 'SBI',
+      senderDomain: 'sbi.co.in',
+      type: 'debit',
+      amountPaise: 5000,
+      last4: null,
+      payee: 'Metro',
+      reason: 'Missing account suffix',
+      transactionTimestamp: ts.add(const Duration(minutes: 5)),
+      receivedAt: ts.add(const Duration(minutes: 6)),
+    );
+    expect(await dao.watchPendingEmailReviewItems('scope-user-1').first, isEmpty);
   });
 }

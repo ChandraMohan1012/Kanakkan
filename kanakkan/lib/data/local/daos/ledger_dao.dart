@@ -1,7 +1,9 @@
 import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../../core/constants/bank_catalog.dart';
 import '../app_database.dart';
+import '../../../sms/dedupe_engine.dart';
 
 enum EmailRecordOutcome { inserted, deduplicated, review, beforeCutoff }
 
@@ -1295,8 +1297,10 @@ class LedgerDao {
     );
   }
 
-  /// Atomically records a parsed bank alert email transaction with strict account
-  /// matching, opening-balance cutoff protection, and multi-source deduplication.
+  /// Atomically records a parsed bank alert email transaction with strict
+  /// canonical bank + exact 4-digit account matching, opening-balance cutoff
+  /// protection, and multi-source deduplication.
+  /// When [dryRun] is true, performs read-only validation without writing rows.
   Future<EmailRecordOutcome> recordEmailTransaction({
     required String bankName,
     required String type,
@@ -1309,9 +1313,15 @@ class LedgerDao {
     int? reportedBalancePaise,
     bool isAtmWithdrawal = false,
     DateTime? minTrackingAt,
+    bool dryRun = false,
   }) async {
     final cleanLast4 = last4?.trim() ?? '';
-    if (cleanLast4.isEmpty || amountPaise <= 0) {
+    if (!RegExp(r'^\d{4}$').hasMatch(cleanLast4) || amountPaise <= 0) {
+      return EmailRecordOutcome.review;
+    }
+
+    final incomingBankId = BankCatalog.findByName(bankName)?.id;
+    if (incomingBankId == null) {
       return EmailRecordOutcome.review;
     }
 
@@ -1332,29 +1342,17 @@ class LedgerDao {
               ))
               .get();
 
-      final sameLast4 = activeAccounts.where((a) {
+      final matches = activeAccounts.where((a) {
         final accLast4 = a.last4?.trim() ?? '';
-        if (accLast4.isEmpty) return false;
-        return accLast4 == cleanLast4 ||
-            accLast4.endsWith(cleanLast4) ||
-            cleanLast4.endsWith(accLast4);
+        if (accLast4 != cleanLast4) return false;
+        final accBankId = BankCatalog.findByName(a.name)?.id;
+        return accBankId != null && accBankId == incomingBankId;
       }).toList();
 
-      Account? matchedAccount;
-      if (sameLast4.length == 1) {
-        matchedAccount = sameLast4.first;
-      } else if (sameLast4.length > 1) {
-        final bankMatches = sameLast4
-            .where((a) => a.name.toLowerCase().contains(bankName.toLowerCase()))
-            .toList();
-        if (bankMatches.length == 1) {
-          matchedAccount = bankMatches.first;
-        } else {
-          return EmailRecordOutcome.review;
-        }
-      } else {
+      if (matches.length != 1) {
         return EmailRecordOutcome.review;
       }
+      final matchedAccount = matches.first;
 
       if (minTrackingAt != null && timestamp.isBefore(minTrackingAt)) {
         return EmailRecordOutcome.beforeCutoff;
@@ -1366,7 +1364,7 @@ class LedgerDao {
           await (db.select(db.transactions)..where(
                 (t) =>
                     t.isDeleted.equals(false) &
-                    t.accountId.equals(matchedAccount!.id) &
+                    t.accountId.equals(matchedAccount.id) &
                     t.source.isIn(['sms', 'gpay', 'upi_notif', 'phonepe', 'paytm']) &
                     t.type.equals(type) &
                     t.amountPaise.equals(amountPaise) &
@@ -1376,14 +1374,16 @@ class LedgerDao {
               .get();
 
       if (_hasCrossSourceMatch(recentSame, payee, incomingUpiVpa: upiVpa)) {
-        await _queueMatch(
-          hash: dedupeHash,
-          source: 'sms',
-          type: type,
-          amountPaise: amountPaise,
-          timestamp: timestamp,
-          payee: payee,
-        );
+        if (!dryRun) {
+          await _queueMatch(
+            hash: dedupeHash,
+            source: 'sms',
+            type: type,
+            amountPaise: amountPaise,
+            timestamp: timestamp,
+            payee: payee,
+          );
+        }
         return EmailRecordOutcome.deduplicated;
       }
 
@@ -1393,12 +1393,16 @@ class LedgerDao {
         return EmailRecordOutcome.review;
       }
 
+      if (dryRun) {
+        return EmailRecordOutcome.inserted;
+      }
+
       final newerTxn =
           await (db.select(db.transactions)
                 ..where(
                   (t) =>
                       t.isDeleted.equals(false) &
-                      t.accountId.equals(matchedAccount!.id) &
+                      t.accountId.equals(matchedAccount.id) &
                       t.timestamp.isBiggerThanValue(timestamp),
                 )
                 ..limit(1))
@@ -1412,7 +1416,7 @@ class LedgerDao {
 
       await (db.update(
         db.accounts,
-      )..where((a) => a.id.equals(matchedAccount!.id))).write(
+      )..where((a) => a.id.equals(matchedAccount.id))).write(
         AccountsCompanion(
           balancePaise: Value(nextBalance),
           updatedAt: Value(now),
@@ -1491,6 +1495,152 @@ class LedgerDao {
 
       return EmailRecordOutcome.inserted;
     });
+  }
+
+  /// Idempotently stores minimal metadata for an email requiring review.
+  /// Already approved or dismissed items are preserved.
+  Future<void> upsertEmailReviewItem({
+    required String ownerScope,
+    required String messageId,
+    required String bankName,
+    required String senderDomain,
+    required String type,
+    required int amountPaise,
+    String? last4,
+    String? payee,
+    String? upiRef,
+    String? upiVpa,
+    required String reason,
+    required DateTime transactionTimestamp,
+    required DateTime receivedAt,
+  }) async {
+    final existing =
+        await (db.select(db.emailReviewItems)..where(
+              (r) =>
+                  r.ownerScope.equals(ownerScope) &
+                  r.messageId.equals(messageId),
+            ))
+            .getSingleOrNull();
+
+    if (existing != null) {
+      if (existing.status != 'pending') return;
+      await (db.update(db.emailReviewItems)
+            ..where((r) => r.id.equals(existing.id)))
+          .write(
+        EmailReviewItemsCompanion(
+          bankName: Value(bankName),
+          senderDomain: Value(senderDomain),
+          type: Value(type),
+          amountPaise: Value(amountPaise),
+          last4: Value(last4),
+          payee: Value(payee),
+          upiRef: Value(upiRef),
+          upiVpa: Value(upiVpa),
+          reason: Value(reason),
+          transactionTimestamp: Value(transactionTimestamp),
+          receivedAt: Value(receivedAt),
+        ),
+      );
+      return;
+    }
+
+    await db.into(db.emailReviewItems).insert(
+          EmailReviewItemsCompanion.insert(
+            id: _uuid.v4(),
+            ownerScope: ownerScope,
+            messageId: messageId,
+            bankName: bankName,
+            senderDomain: senderDomain,
+            type: type,
+            amountPaise: amountPaise,
+            last4: Value(last4),
+            payee: Value(payee),
+            upiRef: Value(upiRef),
+            upiVpa: Value(upiVpa),
+            reason: reason,
+            transactionTimestamp: transactionTimestamp,
+            receivedAt: receivedAt,
+          ),
+        );
+  }
+
+  Stream<List<EmailReviewItem>> watchPendingEmailReviewItems(
+    String ownerScope,
+  ) {
+    return (db.select(db.emailReviewItems)
+          ..where(
+            (r) =>
+                r.ownerScope.equals(ownerScope) &
+                r.status.equals('pending'),
+          )
+          ..orderBy([(r) => OrderingTerm.desc(r.receivedAt)]))
+        .watch();
+  }
+
+  Future<void> dismissEmailReviewItem({
+    required String id,
+    required String ownerScope,
+  }) async {
+    await (db.update(db.emailReviewItems)
+          ..where(
+            (r) => r.id.equals(id) & r.ownerScope.equals(ownerScope),
+          ))
+        .write(const EmailReviewItemsCompanion(status: Value('dismissed')));
+  }
+
+  Future<EmailRecordOutcome> approveEmailReviewItem({
+    required String id,
+    required String ownerScope,
+    String? overrideBankName,
+    String? overrideLast4,
+    DateTime? minTrackingAt,
+  }) async {
+    final item =
+        await (db.select(db.emailReviewItems)..where(
+              (r) =>
+                  r.id.equals(id) &
+                  r.ownerScope.equals(ownerScope) &
+                  r.status.equals('pending'),
+            ))
+            .getSingleOrNull();
+    if (item == null) {
+      return EmailRecordOutcome.deduplicated;
+    }
+
+    final bankName = (overrideBankName ?? item.bankName).trim();
+    final last4 = (overrideLast4 ?? item.last4 ?? '').trim();
+    final payee = (item.payee ?? '').trim().isEmpty ? bankName : item.payee!;
+    final cleanRef = DedupeEngine.normalizeRef(item.upiRef);
+    final hash = cleanRef != null
+        ? DedupeEngine.computeHash(
+            type: item.type,
+            amountPaise: item.amountPaise,
+            last4: last4,
+            timestamp: item.transactionTimestamp,
+            payee: payee,
+            upiRef: cleanRef,
+          )
+        : 'email:$ownerScope:${item.messageId}';
+
+    final outcome = await recordEmailTransaction(
+      bankName: bankName,
+      type: item.type,
+      amountPaise: item.amountPaise,
+      payee: payee,
+      timestamp: item.transactionTimestamp,
+      dedupeHash: hash,
+      last4: last4,
+      upiVpa: item.upiVpa,
+      minTrackingAt: minTrackingAt,
+    );
+
+    if (outcome == EmailRecordOutcome.inserted ||
+        outcome == EmailRecordOutcome.deduplicated) {
+      await (db.update(db.emailReviewItems)
+            ..where((r) => r.id.equals(item.id)))
+          .write(const EmailReviewItemsCompanion(status: Value('approved')));
+    }
+    return outcome;
   }
 
   Future<bool> _recordAutoCapturedBankTransaction({

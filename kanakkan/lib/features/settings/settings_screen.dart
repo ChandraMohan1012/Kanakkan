@@ -12,11 +12,13 @@ import '../../core/constants/bank_catalog.dart';
 import '../../core/utils/currency_utils.dart';
 import '../../data/local/app_database.dart';
 import '../../data/local/daos/ledger_dao.dart';
+import '../../email/gmail_sync_service.dart' show GmailSyncService;
 import '../../providers/ledger_providers.dart';
 import '../../providers/theme_provider.dart';
 import '../cycles/salary_goal_sheet.dart';
 import '../onboarding/widgets/bank_setup_guide_sheet.dart';
 import 'cloud_sync_screen.dart';
+import 'email_review_queue_screen.dart';
 import 'manage_categories_screen.dart';
 import 'unreadable_sms_screen.dart';
 
@@ -547,6 +549,16 @@ class SettingsScreen extends ConsumerWidget {
         ref.watch(pendingUnreadableSmsProvider).asData?.value ?? const [];
     final sync = ref.watch(supabaseSyncProvider);
     final gmailAccount = ref.watch(gmailAccountProvider).asData?.value;
+    final gmailAutoImport =
+        ref.watch(gmailAutoImportEnabledProvider).asData?.value ?? false;
+    final kanakkanUserId = sync.currentUser?.id ?? 'local_user';
+    final emailScope = gmailAccount != null
+        ? GmailSyncService.accountScopeHash(kanakkanUserId, gmailAccount.email)
+        : null;
+    final pendingEmailReviews = emailScope == null
+        ? const <EmailReviewItem>[]
+        : (ref.watch(pendingEmailReviewItemsProvider(emailScope)).asData?.value ??
+            const <EmailReviewItem>[]);
     final themeMode = ref.watch(themeModeProvider);
 
     final userName = (settings?.userName.trim().isNotEmpty ?? false)
@@ -844,8 +856,16 @@ class SettingsScreen extends ConsumerWidget {
                               ),
                             );
                             if (disconnect == true) {
+                              await ref
+                                  .read(gmailSyncServiceProvider)
+                                  .setAutoImportEnabled(
+                                    kanakkanUserId: kanakkanUserId,
+                                    gmailEmail: gmailAccount.email,
+                                    enabled: false,
+                                  );
                               await auth.disconnect();
                               ref.invalidate(gmailAccountProvider);
+                              ref.invalidate(gmailAutoImportEnabledProvider);
                               messenger.showSnackBar(
                                 const SnackBar(
                                   content: Text('Gmail disconnected.'),
@@ -855,10 +875,11 @@ class SettingsScreen extends ConsumerWidget {
                           } else {
                             final connected = await auth.connect();
                             ref.invalidate(gmailAccountProvider);
+                            ref.invalidate(gmailAutoImportEnabledProvider);
                             messenger.showSnackBar(
                               SnackBar(
                                 content: Text(
-                                  'Gmail connected: ${connected.email}',
+                                  'Gmail connected: ${connected.email} (Auto-import is OFF until you preview & enable)',
                                 ),
                               ),
                             );
@@ -872,6 +893,105 @@ class SettingsScreen extends ConsumerWidget {
                         }
                       },
                     ),
+                    if (gmailAccount != null) ...[
+                      const _ThinDivider(),
+                      _SettingsRow(
+                        icon: Icons.sync_lock_outlined,
+                        title: 'Auto-Import Bank Emails',
+                        trailingText: gmailAutoImport ? 'Enabled' : 'Preview',
+                        onTap: () async {
+                          final messenger = ScaffoldMessenger.of(context);
+                          final syncSvc = ref.read(gmailSyncServiceProvider);
+                          if (gmailAutoImport) {
+                            await syncSvc.setAutoImportEnabled(
+                              kanakkanUserId: kanakkanUserId,
+                              gmailEmail: gmailAccount.email,
+                              enabled: false,
+                            );
+                            ref.invalidate(gmailAutoImportEnabledProvider);
+                            messenger.showSnackBar(
+                              const SnackBar(
+                                content: Text('Gmail auto-import disabled.'),
+                              ),
+                            );
+                            return;
+                          }
+                          try {
+                            final preview = await syncSvc.syncToLedger(
+                              dao: ref.read(ledgerDaoProvider),
+                              kanakkanUserId: kanakkanUserId,
+                              gmailEmail: gmailAccount.email,
+                              minTrackingAt: settings?.trackingStartAt,
+                              promptIfNecessary: true,
+                              dryRun: true,
+                            );
+                            if (!context.mounted) return;
+                            final approve = await showDialog<bool>(
+                              context: context,
+                              builder: (ctx) => AlertDialog(
+                                title: const Text('Read-Only Email Preview'),
+                                content: Text(
+                                  'No transactions were written.\n\n'
+                                  'Fetched: ${preview.fetchedCount}\n'
+                                  'Ready to import: ${preview.importedCount}\n'
+                                  'Already in ledger: ${preview.deduplicatedCount}\n'
+                                  'Needs review: ${preview.reviewCount}\n'
+                                  'Ignored: ${preview.ignoredCount}\n\n'
+                                  'Enable automatic email import for ${gmailAccount.email}?',
+                                ),
+                                actions: [
+                                  TextButton(
+                                    onPressed: () =>
+                                        Navigator.of(ctx).pop(false),
+                                    child: const Text('Keep Disabled'),
+                                  ),
+                                  FilledButton(
+                                    onPressed: () =>
+                                        Navigator.of(ctx).pop(true),
+                                    child: const Text('Approve & Enable'),
+                                  ),
+                                ],
+                              ),
+                            );
+                            if (approve == true) {
+                              await syncSvc.setAutoImportEnabled(
+                                kanakkanUserId: kanakkanUserId,
+                                gmailEmail: gmailAccount.email,
+                                enabled: true,
+                              );
+                              ref.invalidate(gmailAutoImportEnabledProvider);
+                              messenger.showSnackBar(
+                                const SnackBar(
+                                  content: Text('Gmail auto-import enabled.'),
+                                ),
+                              );
+                            }
+                          } catch (e) {
+                            messenger.showSnackBar(
+                              SnackBar(
+                                content: Text('Preview failed: $e'),
+                              ),
+                            );
+                          }
+                        },
+                      ),
+                    ],
+                    if (emailScope != null) ...[
+                      const _ThinDivider(),
+                      _SettingsRow(
+                        icon: Icons.rate_review_outlined,
+                        title: 'Email Review Queue',
+                        trailingText: pendingEmailReviews.isEmpty
+                            ? null
+                            : '${pendingEmailReviews.length}',
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) =>
+                                EmailReviewQueueScreen(ownerScope: emailScope),
+                          ),
+                        ),
+                      ),
+                    ],
                     const _ThinDivider(),
                     _SettingsRow(
                       icon: Icons.verified_outlined,
@@ -887,8 +1007,6 @@ class SettingsScreen extends ConsumerWidget {
                           emailResult = 'OAuth not configured in this build';
                         } else if (gmail != null) {
                           try {
-                            final kanakkanUserId =
-                                sync.currentUser?.id ?? 'local_user';
                             final summary = await ref
                                 .read(gmailSyncServiceProvider)
                                 .syncToLedger(
@@ -897,13 +1015,16 @@ class SettingsScreen extends ConsumerWidget {
                                   gmailEmail: gmail.email,
                                   minTrackingAt: settings?.trackingStartAt,
                                   promptIfNecessary: true,
+                                  dryRun: !gmailAutoImport,
                                 );
+                            final modeLabel =
+                                gmailAutoImport ? 'Live' : 'Preview only';
                             final statusNote = summary.isComplete &&
                                     summary.failedCount == 0
                                 ? 'Complete'
                                 : 'Incomplete (${summary.failedCount} failed)';
                             emailResult =
-                                '$statusNote • Fetched ${summary.fetchedCount} • Imported ${summary.importedCount} • Deduped ${summary.deduplicatedCount} • Review ${summary.reviewCount} • Ignored ${summary.ignoredCount}';
+                                '$modeLabel • $statusNote • Fetched ${summary.fetchedCount} • Imported ${summary.importedCount} • Deduped ${summary.deduplicatedCount} • Review ${summary.reviewCount} • Ignored ${summary.ignoredCount}';
                           } catch (e) {
                             emailResult = 'Sync error: $e';
                           }

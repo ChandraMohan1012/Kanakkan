@@ -275,8 +275,11 @@ class BankCatalog {
           bank.displayName.toLowerCase() == normalized) {
         return bank;
       }
+    }
+    for (final bank in supportedBanks) {
       for (final alias in bank.aliases) {
-        if (normalized.contains(alias)) {
+        final pattern = RegExp('\\b${RegExp.escape(alias.toLowerCase())}\\b');
+        if (pattern.hasMatch(normalized)) {
           return bank;
         }
       }

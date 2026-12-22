@@ -180,3 +180,33 @@ class PersonAliases extends Table {
   @override
   Set<Column> get primaryKey => {aliasKey};
 }
+
+/// Persistent local review queue for unverified or ambiguous bank alert emails.
+class EmailReviewItems extends Table {
+  TextColumn get id => text()();
+  TextColumn get ownerScope => text()();
+  TextColumn get messageId => text()();
+  TextColumn get bankName => text()();
+  TextColumn get senderDomain => text()();
+  TextColumn get type => text()();
+  IntColumn get amountPaise => integer()();
+  TextColumn get last4 => text().nullable()();
+  TextColumn get payee => text().nullable()();
+  TextColumn get upiRef => text().nullable()();
+  TextColumn get upiVpa => text().nullable()();
+  TextColumn get reason => text()();
+  DateTimeColumn get transactionTimestamp => dateTime()();
+  DateTimeColumn get receivedAt => dateTime()();
+
+  /// 'pending', 'approved', or 'dismissed'
+  TextColumn get status => text().withDefault(const Constant('pending'))();
+  DateTimeColumn get createdAt => dateTime().withDefault(currentDateAndTime)();
+
+  @override
+  Set<Column> get primaryKey => {id};
+
+  @override
+  List<Set<Column>> get uniqueKeys => [
+        {ownerScope, messageId},
+      ];
+}

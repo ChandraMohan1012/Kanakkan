@@ -5699,6 +5699,918 @@ class PersonAliasesCompanion extends UpdateCompanion<LocalAlias> {
   }
 }
 
+class $EmailReviewItemsTable extends EmailReviewItems
+    with TableInfo<$EmailReviewItemsTable, EmailReviewItem> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $EmailReviewItemsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<String> id = GeneratedColumn<String>(
+    'id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _ownerScopeMeta = const VerificationMeta(
+    'ownerScope',
+  );
+  @override
+  late final GeneratedColumn<String> ownerScope = GeneratedColumn<String>(
+    'owner_scope',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _messageIdMeta = const VerificationMeta(
+    'messageId',
+  );
+  @override
+  late final GeneratedColumn<String> messageId = GeneratedColumn<String>(
+    'message_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _bankNameMeta = const VerificationMeta(
+    'bankName',
+  );
+  @override
+  late final GeneratedColumn<String> bankName = GeneratedColumn<String>(
+    'bank_name',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _senderDomainMeta = const VerificationMeta(
+    'senderDomain',
+  );
+  @override
+  late final GeneratedColumn<String> senderDomain = GeneratedColumn<String>(
+    'sender_domain',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _typeMeta = const VerificationMeta('type');
+  @override
+  late final GeneratedColumn<String> type = GeneratedColumn<String>(
+    'type',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _amountPaiseMeta = const VerificationMeta(
+    'amountPaise',
+  );
+  @override
+  late final GeneratedColumn<int> amountPaise = GeneratedColumn<int>(
+    'amount_paise',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _last4Meta = const VerificationMeta('last4');
+  @override
+  late final GeneratedColumn<String> last4 = GeneratedColumn<String>(
+    'last4',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _payeeMeta = const VerificationMeta('payee');
+  @override
+  late final GeneratedColumn<String> payee = GeneratedColumn<String>(
+    'payee',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _upiRefMeta = const VerificationMeta('upiRef');
+  @override
+  late final GeneratedColumn<String> upiRef = GeneratedColumn<String>(
+    'upi_ref',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _upiVpaMeta = const VerificationMeta('upiVpa');
+  @override
+  late final GeneratedColumn<String> upiVpa = GeneratedColumn<String>(
+    'upi_vpa',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _reasonMeta = const VerificationMeta('reason');
+  @override
+  late final GeneratedColumn<String> reason = GeneratedColumn<String>(
+    'reason',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _transactionTimestampMeta =
+      const VerificationMeta('transactionTimestamp');
+  @override
+  late final GeneratedColumn<DateTime> transactionTimestamp =
+      GeneratedColumn<DateTime>(
+        'transaction_timestamp',
+        aliasedName,
+        false,
+        type: DriftSqlType.dateTime,
+        requiredDuringInsert: true,
+      );
+  static const VerificationMeta _receivedAtMeta = const VerificationMeta(
+    'receivedAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> receivedAt = GeneratedColumn<DateTime>(
+    'received_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _statusMeta = const VerificationMeta('status');
+  @override
+  late final GeneratedColumn<String> status = GeneratedColumn<String>(
+    'status',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('pending'),
+  );
+  static const VerificationMeta _createdAtMeta = const VerificationMeta(
+    'createdAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> createdAt = GeneratedColumn<DateTime>(
+    'created_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: false,
+    defaultValue: currentDateAndTime,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    ownerScope,
+    messageId,
+    bankName,
+    senderDomain,
+    type,
+    amountPaise,
+    last4,
+    payee,
+    upiRef,
+    upiVpa,
+    reason,
+    transactionTimestamp,
+    receivedAt,
+    status,
+    createdAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'email_review_items';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<EmailReviewItem> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    } else if (isInserting) {
+      context.missing(_idMeta);
+    }
+    if (data.containsKey('owner_scope')) {
+      context.handle(
+        _ownerScopeMeta,
+        ownerScope.isAcceptableOrUnknown(data['owner_scope']!, _ownerScopeMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_ownerScopeMeta);
+    }
+    if (data.containsKey('message_id')) {
+      context.handle(
+        _messageIdMeta,
+        messageId.isAcceptableOrUnknown(data['message_id']!, _messageIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_messageIdMeta);
+    }
+    if (data.containsKey('bank_name')) {
+      context.handle(
+        _bankNameMeta,
+        bankName.isAcceptableOrUnknown(data['bank_name']!, _bankNameMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_bankNameMeta);
+    }
+    if (data.containsKey('sender_domain')) {
+      context.handle(
+        _senderDomainMeta,
+        senderDomain.isAcceptableOrUnknown(
+          data['sender_domain']!,
+          _senderDomainMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_senderDomainMeta);
+    }
+    if (data.containsKey('type')) {
+      context.handle(
+        _typeMeta,
+        type.isAcceptableOrUnknown(data['type']!, _typeMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_typeMeta);
+    }
+    if (data.containsKey('amount_paise')) {
+      context.handle(
+        _amountPaiseMeta,
+        amountPaise.isAcceptableOrUnknown(
+          data['amount_paise']!,
+          _amountPaiseMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_amountPaiseMeta);
+    }
+    if (data.containsKey('last4')) {
+      context.handle(
+        _last4Meta,
+        last4.isAcceptableOrUnknown(data['last4']!, _last4Meta),
+      );
+    }
+    if (data.containsKey('payee')) {
+      context.handle(
+        _payeeMeta,
+        payee.isAcceptableOrUnknown(data['payee']!, _payeeMeta),
+      );
+    }
+    if (data.containsKey('upi_ref')) {
+      context.handle(
+        _upiRefMeta,
+        upiRef.isAcceptableOrUnknown(data['upi_ref']!, _upiRefMeta),
+      );
+    }
+    if (data.containsKey('upi_vpa')) {
+      context.handle(
+        _upiVpaMeta,
+        upiVpa.isAcceptableOrUnknown(data['upi_vpa']!, _upiVpaMeta),
+      );
+    }
+    if (data.containsKey('reason')) {
+      context.handle(
+        _reasonMeta,
+        reason.isAcceptableOrUnknown(data['reason']!, _reasonMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_reasonMeta);
+    }
+    if (data.containsKey('transaction_timestamp')) {
+      context.handle(
+        _transactionTimestampMeta,
+        transactionTimestamp.isAcceptableOrUnknown(
+          data['transaction_timestamp']!,
+          _transactionTimestampMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_transactionTimestampMeta);
+    }
+    if (data.containsKey('received_at')) {
+      context.handle(
+        _receivedAtMeta,
+        receivedAt.isAcceptableOrUnknown(data['received_at']!, _receivedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_receivedAtMeta);
+    }
+    if (data.containsKey('status')) {
+      context.handle(
+        _statusMeta,
+        status.isAcceptableOrUnknown(data['status']!, _statusMeta),
+      );
+    }
+    if (data.containsKey('created_at')) {
+      context.handle(
+        _createdAtMeta,
+        createdAt.isAcceptableOrUnknown(data['created_at']!, _createdAtMeta),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  List<Set<GeneratedColumn>> get uniqueKeys => [
+    {ownerScope, messageId},
+  ];
+  @override
+  EmailReviewItem map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return EmailReviewItem(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}id'],
+      )!,
+      ownerScope: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}owner_scope'],
+      )!,
+      messageId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}message_id'],
+      )!,
+      bankName: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}bank_name'],
+      )!,
+      senderDomain: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}sender_domain'],
+      )!,
+      type: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}type'],
+      )!,
+      amountPaise: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}amount_paise'],
+      )!,
+      last4: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}last4'],
+      ),
+      payee: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}payee'],
+      ),
+      upiRef: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}upi_ref'],
+      ),
+      upiVpa: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}upi_vpa'],
+      ),
+      reason: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}reason'],
+      )!,
+      transactionTimestamp: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}transaction_timestamp'],
+      )!,
+      receivedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}received_at'],
+      )!,
+      status: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}status'],
+      )!,
+      createdAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}created_at'],
+      )!,
+    );
+  }
+
+  @override
+  $EmailReviewItemsTable createAlias(String alias) {
+    return $EmailReviewItemsTable(attachedDatabase, alias);
+  }
+}
+
+class EmailReviewItem extends DataClass implements Insertable<EmailReviewItem> {
+  final String id;
+  final String ownerScope;
+  final String messageId;
+  final String bankName;
+  final String senderDomain;
+  final String type;
+  final int amountPaise;
+  final String? last4;
+  final String? payee;
+  final String? upiRef;
+  final String? upiVpa;
+  final String reason;
+  final DateTime transactionTimestamp;
+  final DateTime receivedAt;
+
+  /// 'pending', 'approved', or 'dismissed'
+  final String status;
+  final DateTime createdAt;
+  const EmailReviewItem({
+    required this.id,
+    required this.ownerScope,
+    required this.messageId,
+    required this.bankName,
+    required this.senderDomain,
+    required this.type,
+    required this.amountPaise,
+    this.last4,
+    this.payee,
+    this.upiRef,
+    this.upiVpa,
+    required this.reason,
+    required this.transactionTimestamp,
+    required this.receivedAt,
+    required this.status,
+    required this.createdAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<String>(id);
+    map['owner_scope'] = Variable<String>(ownerScope);
+    map['message_id'] = Variable<String>(messageId);
+    map['bank_name'] = Variable<String>(bankName);
+    map['sender_domain'] = Variable<String>(senderDomain);
+    map['type'] = Variable<String>(type);
+    map['amount_paise'] = Variable<int>(amountPaise);
+    if (!nullToAbsent || last4 != null) {
+      map['last4'] = Variable<String>(last4);
+    }
+    if (!nullToAbsent || payee != null) {
+      map['payee'] = Variable<String>(payee);
+    }
+    if (!nullToAbsent || upiRef != null) {
+      map['upi_ref'] = Variable<String>(upiRef);
+    }
+    if (!nullToAbsent || upiVpa != null) {
+      map['upi_vpa'] = Variable<String>(upiVpa);
+    }
+    map['reason'] = Variable<String>(reason);
+    map['transaction_timestamp'] = Variable<DateTime>(transactionTimestamp);
+    map['received_at'] = Variable<DateTime>(receivedAt);
+    map['status'] = Variable<String>(status);
+    map['created_at'] = Variable<DateTime>(createdAt);
+    return map;
+  }
+
+  EmailReviewItemsCompanion toCompanion(bool nullToAbsent) {
+    return EmailReviewItemsCompanion(
+      id: Value(id),
+      ownerScope: Value(ownerScope),
+      messageId: Value(messageId),
+      bankName: Value(bankName),
+      senderDomain: Value(senderDomain),
+      type: Value(type),
+      amountPaise: Value(amountPaise),
+      last4: last4 == null && nullToAbsent
+          ? const Value.absent()
+          : Value(last4),
+      payee: payee == null && nullToAbsent
+          ? const Value.absent()
+          : Value(payee),
+      upiRef: upiRef == null && nullToAbsent
+          ? const Value.absent()
+          : Value(upiRef),
+      upiVpa: upiVpa == null && nullToAbsent
+          ? const Value.absent()
+          : Value(upiVpa),
+      reason: Value(reason),
+      transactionTimestamp: Value(transactionTimestamp),
+      receivedAt: Value(receivedAt),
+      status: Value(status),
+      createdAt: Value(createdAt),
+    );
+  }
+
+  factory EmailReviewItem.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return EmailReviewItem(
+      id: serializer.fromJson<String>(json['id']),
+      ownerScope: serializer.fromJson<String>(json['ownerScope']),
+      messageId: serializer.fromJson<String>(json['messageId']),
+      bankName: serializer.fromJson<String>(json['bankName']),
+      senderDomain: serializer.fromJson<String>(json['senderDomain']),
+      type: serializer.fromJson<String>(json['type']),
+      amountPaise: serializer.fromJson<int>(json['amountPaise']),
+      last4: serializer.fromJson<String?>(json['last4']),
+      payee: serializer.fromJson<String?>(json['payee']),
+      upiRef: serializer.fromJson<String?>(json['upiRef']),
+      upiVpa: serializer.fromJson<String?>(json['upiVpa']),
+      reason: serializer.fromJson<String>(json['reason']),
+      transactionTimestamp: serializer.fromJson<DateTime>(
+        json['transactionTimestamp'],
+      ),
+      receivedAt: serializer.fromJson<DateTime>(json['receivedAt']),
+      status: serializer.fromJson<String>(json['status']),
+      createdAt: serializer.fromJson<DateTime>(json['createdAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<String>(id),
+      'ownerScope': serializer.toJson<String>(ownerScope),
+      'messageId': serializer.toJson<String>(messageId),
+      'bankName': serializer.toJson<String>(bankName),
+      'senderDomain': serializer.toJson<String>(senderDomain),
+      'type': serializer.toJson<String>(type),
+      'amountPaise': serializer.toJson<int>(amountPaise),
+      'last4': serializer.toJson<String?>(last4),
+      'payee': serializer.toJson<String?>(payee),
+      'upiRef': serializer.toJson<String?>(upiRef),
+      'upiVpa': serializer.toJson<String?>(upiVpa),
+      'reason': serializer.toJson<String>(reason),
+      'transactionTimestamp': serializer.toJson<DateTime>(transactionTimestamp),
+      'receivedAt': serializer.toJson<DateTime>(receivedAt),
+      'status': serializer.toJson<String>(status),
+      'createdAt': serializer.toJson<DateTime>(createdAt),
+    };
+  }
+
+  EmailReviewItem copyWith({
+    String? id,
+    String? ownerScope,
+    String? messageId,
+    String? bankName,
+    String? senderDomain,
+    String? type,
+    int? amountPaise,
+    Value<String?> last4 = const Value.absent(),
+    Value<String?> payee = const Value.absent(),
+    Value<String?> upiRef = const Value.absent(),
+    Value<String?> upiVpa = const Value.absent(),
+    String? reason,
+    DateTime? transactionTimestamp,
+    DateTime? receivedAt,
+    String? status,
+    DateTime? createdAt,
+  }) => EmailReviewItem(
+    id: id ?? this.id,
+    ownerScope: ownerScope ?? this.ownerScope,
+    messageId: messageId ?? this.messageId,
+    bankName: bankName ?? this.bankName,
+    senderDomain: senderDomain ?? this.senderDomain,
+    type: type ?? this.type,
+    amountPaise: amountPaise ?? this.amountPaise,
+    last4: last4.present ? last4.value : this.last4,
+    payee: payee.present ? payee.value : this.payee,
+    upiRef: upiRef.present ? upiRef.value : this.upiRef,
+    upiVpa: upiVpa.present ? upiVpa.value : this.upiVpa,
+    reason: reason ?? this.reason,
+    transactionTimestamp: transactionTimestamp ?? this.transactionTimestamp,
+    receivedAt: receivedAt ?? this.receivedAt,
+    status: status ?? this.status,
+    createdAt: createdAt ?? this.createdAt,
+  );
+  EmailReviewItem copyWithCompanion(EmailReviewItemsCompanion data) {
+    return EmailReviewItem(
+      id: data.id.present ? data.id.value : this.id,
+      ownerScope: data.ownerScope.present
+          ? data.ownerScope.value
+          : this.ownerScope,
+      messageId: data.messageId.present ? data.messageId.value : this.messageId,
+      bankName: data.bankName.present ? data.bankName.value : this.bankName,
+      senderDomain: data.senderDomain.present
+          ? data.senderDomain.value
+          : this.senderDomain,
+      type: data.type.present ? data.type.value : this.type,
+      amountPaise: data.amountPaise.present
+          ? data.amountPaise.value
+          : this.amountPaise,
+      last4: data.last4.present ? data.last4.value : this.last4,
+      payee: data.payee.present ? data.payee.value : this.payee,
+      upiRef: data.upiRef.present ? data.upiRef.value : this.upiRef,
+      upiVpa: data.upiVpa.present ? data.upiVpa.value : this.upiVpa,
+      reason: data.reason.present ? data.reason.value : this.reason,
+      transactionTimestamp: data.transactionTimestamp.present
+          ? data.transactionTimestamp.value
+          : this.transactionTimestamp,
+      receivedAt: data.receivedAt.present
+          ? data.receivedAt.value
+          : this.receivedAt,
+      status: data.status.present ? data.status.value : this.status,
+      createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('EmailReviewItem(')
+          ..write('id: $id, ')
+          ..write('ownerScope: $ownerScope, ')
+          ..write('messageId: $messageId, ')
+          ..write('bankName: $bankName, ')
+          ..write('senderDomain: $senderDomain, ')
+          ..write('type: $type, ')
+          ..write('amountPaise: $amountPaise, ')
+          ..write('last4: $last4, ')
+          ..write('payee: $payee, ')
+          ..write('upiRef: $upiRef, ')
+          ..write('upiVpa: $upiVpa, ')
+          ..write('reason: $reason, ')
+          ..write('transactionTimestamp: $transactionTimestamp, ')
+          ..write('receivedAt: $receivedAt, ')
+          ..write('status: $status, ')
+          ..write('createdAt: $createdAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    ownerScope,
+    messageId,
+    bankName,
+    senderDomain,
+    type,
+    amountPaise,
+    last4,
+    payee,
+    upiRef,
+    upiVpa,
+    reason,
+    transactionTimestamp,
+    receivedAt,
+    status,
+    createdAt,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is EmailReviewItem &&
+          other.id == this.id &&
+          other.ownerScope == this.ownerScope &&
+          other.messageId == this.messageId &&
+          other.bankName == this.bankName &&
+          other.senderDomain == this.senderDomain &&
+          other.type == this.type &&
+          other.amountPaise == this.amountPaise &&
+          other.last4 == this.last4 &&
+          other.payee == this.payee &&
+          other.upiRef == this.upiRef &&
+          other.upiVpa == this.upiVpa &&
+          other.reason == this.reason &&
+          other.transactionTimestamp == this.transactionTimestamp &&
+          other.receivedAt == this.receivedAt &&
+          other.status == this.status &&
+          other.createdAt == this.createdAt);
+}
+
+class EmailReviewItemsCompanion extends UpdateCompanion<EmailReviewItem> {
+  final Value<String> id;
+  final Value<String> ownerScope;
+  final Value<String> messageId;
+  final Value<String> bankName;
+  final Value<String> senderDomain;
+  final Value<String> type;
+  final Value<int> amountPaise;
+  final Value<String?> last4;
+  final Value<String?> payee;
+  final Value<String?> upiRef;
+  final Value<String?> upiVpa;
+  final Value<String> reason;
+  final Value<DateTime> transactionTimestamp;
+  final Value<DateTime> receivedAt;
+  final Value<String> status;
+  final Value<DateTime> createdAt;
+  final Value<int> rowid;
+  const EmailReviewItemsCompanion({
+    this.id = const Value.absent(),
+    this.ownerScope = const Value.absent(),
+    this.messageId = const Value.absent(),
+    this.bankName = const Value.absent(),
+    this.senderDomain = const Value.absent(),
+    this.type = const Value.absent(),
+    this.amountPaise = const Value.absent(),
+    this.last4 = const Value.absent(),
+    this.payee = const Value.absent(),
+    this.upiRef = const Value.absent(),
+    this.upiVpa = const Value.absent(),
+    this.reason = const Value.absent(),
+    this.transactionTimestamp = const Value.absent(),
+    this.receivedAt = const Value.absent(),
+    this.status = const Value.absent(),
+    this.createdAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  EmailReviewItemsCompanion.insert({
+    required String id,
+    required String ownerScope,
+    required String messageId,
+    required String bankName,
+    required String senderDomain,
+    required String type,
+    required int amountPaise,
+    this.last4 = const Value.absent(),
+    this.payee = const Value.absent(),
+    this.upiRef = const Value.absent(),
+    this.upiVpa = const Value.absent(),
+    required String reason,
+    required DateTime transactionTimestamp,
+    required DateTime receivedAt,
+    this.status = const Value.absent(),
+    this.createdAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  }) : id = Value(id),
+       ownerScope = Value(ownerScope),
+       messageId = Value(messageId),
+       bankName = Value(bankName),
+       senderDomain = Value(senderDomain),
+       type = Value(type),
+       amountPaise = Value(amountPaise),
+       reason = Value(reason),
+       transactionTimestamp = Value(transactionTimestamp),
+       receivedAt = Value(receivedAt);
+  static Insertable<EmailReviewItem> custom({
+    Expression<String>? id,
+    Expression<String>? ownerScope,
+    Expression<String>? messageId,
+    Expression<String>? bankName,
+    Expression<String>? senderDomain,
+    Expression<String>? type,
+    Expression<int>? amountPaise,
+    Expression<String>? last4,
+    Expression<String>? payee,
+    Expression<String>? upiRef,
+    Expression<String>? upiVpa,
+    Expression<String>? reason,
+    Expression<DateTime>? transactionTimestamp,
+    Expression<DateTime>? receivedAt,
+    Expression<String>? status,
+    Expression<DateTime>? createdAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (ownerScope != null) 'owner_scope': ownerScope,
+      if (messageId != null) 'message_id': messageId,
+      if (bankName != null) 'bank_name': bankName,
+      if (senderDomain != null) 'sender_domain': senderDomain,
+      if (type != null) 'type': type,
+      if (amountPaise != null) 'amount_paise': amountPaise,
+      if (last4 != null) 'last4': last4,
+      if (payee != null) 'payee': payee,
+      if (upiRef != null) 'upi_ref': upiRef,
+      if (upiVpa != null) 'upi_vpa': upiVpa,
+      if (reason != null) 'reason': reason,
+      if (transactionTimestamp != null)
+        'transaction_timestamp': transactionTimestamp,
+      if (receivedAt != null) 'received_at': receivedAt,
+      if (status != null) 'status': status,
+      if (createdAt != null) 'created_at': createdAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  EmailReviewItemsCompanion copyWith({
+    Value<String>? id,
+    Value<String>? ownerScope,
+    Value<String>? messageId,
+    Value<String>? bankName,
+    Value<String>? senderDomain,
+    Value<String>? type,
+    Value<int>? amountPaise,
+    Value<String?>? last4,
+    Value<String?>? payee,
+    Value<String?>? upiRef,
+    Value<String?>? upiVpa,
+    Value<String>? reason,
+    Value<DateTime>? transactionTimestamp,
+    Value<DateTime>? receivedAt,
+    Value<String>? status,
+    Value<DateTime>? createdAt,
+    Value<int>? rowid,
+  }) {
+    return EmailReviewItemsCompanion(
+      id: id ?? this.id,
+      ownerScope: ownerScope ?? this.ownerScope,
+      messageId: messageId ?? this.messageId,
+      bankName: bankName ?? this.bankName,
+      senderDomain: senderDomain ?? this.senderDomain,
+      type: type ?? this.type,
+      amountPaise: amountPaise ?? this.amountPaise,
+      last4: last4 ?? this.last4,
+      payee: payee ?? this.payee,
+      upiRef: upiRef ?? this.upiRef,
+      upiVpa: upiVpa ?? this.upiVpa,
+      reason: reason ?? this.reason,
+      transactionTimestamp: transactionTimestamp ?? this.transactionTimestamp,
+      receivedAt: receivedAt ?? this.receivedAt,
+      status: status ?? this.status,
+      createdAt: createdAt ?? this.createdAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<String>(id.value);
+    }
+    if (ownerScope.present) {
+      map['owner_scope'] = Variable<String>(ownerScope.value);
+    }
+    if (messageId.present) {
+      map['message_id'] = Variable<String>(messageId.value);
+    }
+    if (bankName.present) {
+      map['bank_name'] = Variable<String>(bankName.value);
+    }
+    if (senderDomain.present) {
+      map['sender_domain'] = Variable<String>(senderDomain.value);
+    }
+    if (type.present) {
+      map['type'] = Variable<String>(type.value);
+    }
+    if (amountPaise.present) {
+      map['amount_paise'] = Variable<int>(amountPaise.value);
+    }
+    if (last4.present) {
+      map['last4'] = Variable<String>(last4.value);
+    }
+    if (payee.present) {
+      map['payee'] = Variable<String>(payee.value);
+    }
+    if (upiRef.present) {
+      map['upi_ref'] = Variable<String>(upiRef.value);
+    }
+    if (upiVpa.present) {
+      map['upi_vpa'] = Variable<String>(upiVpa.value);
+    }
+    if (reason.present) {
+      map['reason'] = Variable<String>(reason.value);
+    }
+    if (transactionTimestamp.present) {
+      map['transaction_timestamp'] = Variable<DateTime>(
+        transactionTimestamp.value,
+      );
+    }
+    if (receivedAt.present) {
+      map['received_at'] = Variable<DateTime>(receivedAt.value);
+    }
+    if (status.present) {
+      map['status'] = Variable<String>(status.value);
+    }
+    if (createdAt.present) {
+      map['created_at'] = Variable<DateTime>(createdAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('EmailReviewItemsCompanion(')
+          ..write('id: $id, ')
+          ..write('ownerScope: $ownerScope, ')
+          ..write('messageId: $messageId, ')
+          ..write('bankName: $bankName, ')
+          ..write('senderDomain: $senderDomain, ')
+          ..write('type: $type, ')
+          ..write('amountPaise: $amountPaise, ')
+          ..write('last4: $last4, ')
+          ..write('payee: $payee, ')
+          ..write('upiRef: $upiRef, ')
+          ..write('upiVpa: $upiVpa, ')
+          ..write('reason: $reason, ')
+          ..write('transactionTimestamp: $transactionTimestamp, ')
+          ..write('receivedAt: $receivedAt, ')
+          ..write('status: $status, ')
+          ..write('createdAt: $createdAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$AppDatabase extends GeneratedDatabase {
   _$AppDatabase(QueryExecutor e) : super(e);
   $AppDatabaseManager get managers => $AppDatabaseManager(this);
@@ -5713,6 +6625,9 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   late final $FriendLoansTable friendLoans = $FriendLoansTable(this);
   late final $PeopleTable people = $PeopleTable(this);
   late final $PersonAliasesTable personAliases = $PersonAliasesTable(this);
+  late final $EmailReviewItemsTable emailReviewItems = $EmailReviewItemsTable(
+    this,
+  );
   late final Index idxTxnTimestamp = Index(
     'idx_txn_timestamp',
     'CREATE INDEX idx_txn_timestamp ON transactions (timestamp)',
@@ -5741,6 +6656,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     friendLoans,
     people,
     personAliases,
+    emailReviewItems,
     idxTxnTimestamp,
     idxTxnAccount,
     idxTxnCycle,
@@ -9657,6 +10573,440 @@ typedef $$PersonAliasesTableProcessedTableManager =
       LocalAlias,
       PrefetchHooks Function({bool personId})
     >;
+typedef $$EmailReviewItemsTableCreateCompanionBuilder =
+    EmailReviewItemsCompanion Function({
+      required String id,
+      required String ownerScope,
+      required String messageId,
+      required String bankName,
+      required String senderDomain,
+      required String type,
+      required int amountPaise,
+      Value<String?> last4,
+      Value<String?> payee,
+      Value<String?> upiRef,
+      Value<String?> upiVpa,
+      required String reason,
+      required DateTime transactionTimestamp,
+      required DateTime receivedAt,
+      Value<String> status,
+      Value<DateTime> createdAt,
+      Value<int> rowid,
+    });
+typedef $$EmailReviewItemsTableUpdateCompanionBuilder =
+    EmailReviewItemsCompanion Function({
+      Value<String> id,
+      Value<String> ownerScope,
+      Value<String> messageId,
+      Value<String> bankName,
+      Value<String> senderDomain,
+      Value<String> type,
+      Value<int> amountPaise,
+      Value<String?> last4,
+      Value<String?> payee,
+      Value<String?> upiRef,
+      Value<String?> upiVpa,
+      Value<String> reason,
+      Value<DateTime> transactionTimestamp,
+      Value<DateTime> receivedAt,
+      Value<String> status,
+      Value<DateTime> createdAt,
+      Value<int> rowid,
+    });
+
+class $$EmailReviewItemsTableFilterComposer
+    extends Composer<_$AppDatabase, $EmailReviewItemsTable> {
+  $$EmailReviewItemsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get ownerScope => $composableBuilder(
+    column: $table.ownerScope,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get messageId => $composableBuilder(
+    column: $table.messageId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get bankName => $composableBuilder(
+    column: $table.bankName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get senderDomain => $composableBuilder(
+    column: $table.senderDomain,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get type => $composableBuilder(
+    column: $table.type,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get amountPaise => $composableBuilder(
+    column: $table.amountPaise,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get last4 => $composableBuilder(
+    column: $table.last4,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get payee => $composableBuilder(
+    column: $table.payee,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get upiRef => $composableBuilder(
+    column: $table.upiRef,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get upiVpa => $composableBuilder(
+    column: $table.upiVpa,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get reason => $composableBuilder(
+    column: $table.reason,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get transactionTimestamp => $composableBuilder(
+    column: $table.transactionTimestamp,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get receivedAt => $composableBuilder(
+    column: $table.receivedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get status => $composableBuilder(
+    column: $table.status,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$EmailReviewItemsTableOrderingComposer
+    extends Composer<_$AppDatabase, $EmailReviewItemsTable> {
+  $$EmailReviewItemsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get ownerScope => $composableBuilder(
+    column: $table.ownerScope,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get messageId => $composableBuilder(
+    column: $table.messageId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get bankName => $composableBuilder(
+    column: $table.bankName,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get senderDomain => $composableBuilder(
+    column: $table.senderDomain,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get type => $composableBuilder(
+    column: $table.type,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get amountPaise => $composableBuilder(
+    column: $table.amountPaise,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get last4 => $composableBuilder(
+    column: $table.last4,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get payee => $composableBuilder(
+    column: $table.payee,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get upiRef => $composableBuilder(
+    column: $table.upiRef,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get upiVpa => $composableBuilder(
+    column: $table.upiVpa,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get reason => $composableBuilder(
+    column: $table.reason,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get transactionTimestamp => $composableBuilder(
+    column: $table.transactionTimestamp,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get receivedAt => $composableBuilder(
+    column: $table.receivedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get status => $composableBuilder(
+    column: $table.status,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$EmailReviewItemsTableAnnotationComposer
+    extends Composer<_$AppDatabase, $EmailReviewItemsTable> {
+  $$EmailReviewItemsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get ownerScope => $composableBuilder(
+    column: $table.ownerScope,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get messageId =>
+      $composableBuilder(column: $table.messageId, builder: (column) => column);
+
+  GeneratedColumn<String> get bankName =>
+      $composableBuilder(column: $table.bankName, builder: (column) => column);
+
+  GeneratedColumn<String> get senderDomain => $composableBuilder(
+    column: $table.senderDomain,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get type =>
+      $composableBuilder(column: $table.type, builder: (column) => column);
+
+  GeneratedColumn<int> get amountPaise => $composableBuilder(
+    column: $table.amountPaise,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get last4 =>
+      $composableBuilder(column: $table.last4, builder: (column) => column);
+
+  GeneratedColumn<String> get payee =>
+      $composableBuilder(column: $table.payee, builder: (column) => column);
+
+  GeneratedColumn<String> get upiRef =>
+      $composableBuilder(column: $table.upiRef, builder: (column) => column);
+
+  GeneratedColumn<String> get upiVpa =>
+      $composableBuilder(column: $table.upiVpa, builder: (column) => column);
+
+  GeneratedColumn<String> get reason =>
+      $composableBuilder(column: $table.reason, builder: (column) => column);
+
+  GeneratedColumn<DateTime> get transactionTimestamp => $composableBuilder(
+    column: $table.transactionTimestamp,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get receivedAt => $composableBuilder(
+    column: $table.receivedAt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get status =>
+      $composableBuilder(column: $table.status, builder: (column) => column);
+
+  GeneratedColumn<DateTime> get createdAt =>
+      $composableBuilder(column: $table.createdAt, builder: (column) => column);
+}
+
+class $$EmailReviewItemsTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $EmailReviewItemsTable,
+          EmailReviewItem,
+          $$EmailReviewItemsTableFilterComposer,
+          $$EmailReviewItemsTableOrderingComposer,
+          $$EmailReviewItemsTableAnnotationComposer,
+          $$EmailReviewItemsTableCreateCompanionBuilder,
+          $$EmailReviewItemsTableUpdateCompanionBuilder,
+          (
+            EmailReviewItem,
+            BaseReferences<
+              _$AppDatabase,
+              $EmailReviewItemsTable,
+              EmailReviewItem
+            >,
+          ),
+          EmailReviewItem,
+          PrefetchHooks Function()
+        > {
+  $$EmailReviewItemsTableTableManager(
+    _$AppDatabase db,
+    $EmailReviewItemsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$EmailReviewItemsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$EmailReviewItemsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$EmailReviewItemsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> id = const Value.absent(),
+                Value<String> ownerScope = const Value.absent(),
+                Value<String> messageId = const Value.absent(),
+                Value<String> bankName = const Value.absent(),
+                Value<String> senderDomain = const Value.absent(),
+                Value<String> type = const Value.absent(),
+                Value<int> amountPaise = const Value.absent(),
+                Value<String?> last4 = const Value.absent(),
+                Value<String?> payee = const Value.absent(),
+                Value<String?> upiRef = const Value.absent(),
+                Value<String?> upiVpa = const Value.absent(),
+                Value<String> reason = const Value.absent(),
+                Value<DateTime> transactionTimestamp = const Value.absent(),
+                Value<DateTime> receivedAt = const Value.absent(),
+                Value<String> status = const Value.absent(),
+                Value<DateTime> createdAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => EmailReviewItemsCompanion(
+                id: id,
+                ownerScope: ownerScope,
+                messageId: messageId,
+                bankName: bankName,
+                senderDomain: senderDomain,
+                type: type,
+                amountPaise: amountPaise,
+                last4: last4,
+                payee: payee,
+                upiRef: upiRef,
+                upiVpa: upiVpa,
+                reason: reason,
+                transactionTimestamp: transactionTimestamp,
+                receivedAt: receivedAt,
+                status: status,
+                createdAt: createdAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String id,
+                required String ownerScope,
+                required String messageId,
+                required String bankName,
+                required String senderDomain,
+                required String type,
+                required int amountPaise,
+                Value<String?> last4 = const Value.absent(),
+                Value<String?> payee = const Value.absent(),
+                Value<String?> upiRef = const Value.absent(),
+                Value<String?> upiVpa = const Value.absent(),
+                required String reason,
+                required DateTime transactionTimestamp,
+                required DateTime receivedAt,
+                Value<String> status = const Value.absent(),
+                Value<DateTime> createdAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => EmailReviewItemsCompanion.insert(
+                id: id,
+                ownerScope: ownerScope,
+                messageId: messageId,
+                bankName: bankName,
+                senderDomain: senderDomain,
+                type: type,
+                amountPaise: amountPaise,
+                last4: last4,
+                payee: payee,
+                upiRef: upiRef,
+                upiVpa: upiVpa,
+                reason: reason,
+                transactionTimestamp: transactionTimestamp,
+                receivedAt: receivedAt,
+                status: status,
+                createdAt: createdAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$EmailReviewItemsTable, EmailReviewItem>(table),
+                  BaseReferences<
+                    _$AppDatabase,
+                    $EmailReviewItemsTable,
+                    EmailReviewItem
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$EmailReviewItemsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $EmailReviewItemsTable,
+      EmailReviewItem,
+      $$EmailReviewItemsTableFilterComposer,
+      $$EmailReviewItemsTableOrderingComposer,
+      $$EmailReviewItemsTableAnnotationComposer,
+      $$EmailReviewItemsTableCreateCompanionBuilder,
+      $$EmailReviewItemsTableUpdateCompanionBuilder,
+      (
+        EmailReviewItem,
+        BaseReferences<_$AppDatabase, $EmailReviewItemsTable, EmailReviewItem>,
+      ),
+      EmailReviewItem,
+      PrefetchHooks Function()
+    >;
 
 class $AppDatabaseManager {
   final _$AppDatabase _db;
@@ -9683,4 +11033,6 @@ class $AppDatabaseManager {
       $$PeopleTableTableManager(_db, _db.people);
   $$PersonAliasesTableTableManager get personAliases =>
       $$PersonAliasesTableTableManager(_db, _db.personAliases);
+  $$EmailReviewItemsTableTableManager get emailReviewItems =>
+      $$EmailReviewItemsTableTableManager(_db, _db.emailReviewItems);
 }

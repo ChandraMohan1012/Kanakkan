@@ -5,7 +5,7 @@ import '../data/local/app_database.dart';
 import '../data/local/daos/ledger_dao.dart';
 import '../data/remote/supabase_sync_service.dart';
 import '../email/gmail_auth_service.dart';
-import '../email/gmail_sync_service.dart';
+import '../email/gmail_sync_service.dart' show GmailSyncService;
 import '../logic/cycle_analytics.dart';
 import '../sms/sms_bridge_service.dart';
 import '../sms/sms_parser.dart';
@@ -95,6 +95,21 @@ final gmailSyncServiceProvider = Provider<GmailSyncService>((ref) {
       aOptions: AndroidOptions(resetOnError: false),
     ),
   );
+});
+
+final gmailAutoImportEnabledProvider = FutureProvider<bool>((ref) async {
+  final account = await ref.watch(gmailAccountProvider.future);
+  if (account == null) return false;
+  final uid = ref.watch(supabaseSyncProvider).currentUser?.id ?? 'local_user';
+  return ref.watch(gmailSyncServiceProvider).isAutoImportEnabled(
+        kanakkanUserId: uid,
+        gmailEmail: account.email,
+      );
+});
+
+final pendingEmailReviewItemsProvider =
+    StreamProvider.family<List<EmailReviewItem>, String>((ref, ownerScope) {
+  return ref.watch(ledgerDaoProvider).watchPendingEmailReviewItems(ownerScope);
 });
 
 final totalBalancePaiseProvider = Provider<int>((ref) {

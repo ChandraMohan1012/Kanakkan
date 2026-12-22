@@ -114,7 +114,6 @@ void main() {
   test('follows nextPageToken, retries 429, and keeps watermark intact on partial failure',
       () async {
     final storage = _InMemorySecureStorage();
-    var listCalls = 0;
     var msg2Attempts = 0;
 
     final body1 = base64Url.encode(
@@ -130,8 +129,8 @@ void main() {
 
     final mockHttp = MockClient((req) async {
       if (req.url.path.endsWith('/messages')) {
-        listCalls++;
-        if (listCalls == 1) {
+        final pt = req.url.queryParameters['pageToken'];
+        if (pt == null || pt.isEmpty) {
           return http.Response(
             jsonEncode({
               'messages': [
@@ -161,6 +160,10 @@ void main() {
               'headers': [
                 {'name': 'From', 'value': 'alerts@hdfcbank.net'},
                 {'name': 'Subject', 'value': 'Alert'},
+                {
+                  'name': 'Authentication-Results',
+                  'value': 'mx.google.com; dmarc=pass header.from=hdfcbank.net',
+                },
               ],
               'body': {'data': body1},
             },
@@ -182,6 +185,10 @@ void main() {
               'headers': [
                 {'name': 'From', 'value': 'alerts@hdfcbank.net'},
                 {'name': 'Subject', 'value': 'Alert'},
+                {
+                  'name': 'Authentication-Results',
+                  'value': 'mx.google.com; dmarc=pass header.from=hdfcbank.net',
+                },
               ],
               'body': {'data': body2},
             },
@@ -200,6 +207,42 @@ void main() {
       delayFn: (_) async {},
     );
 
+    // Disabled by default until explicit opt-in
+    await expectLater(
+      service.syncToLedger(
+        dao: dao,
+        kanakkanUserId: 'user-a',
+        minTrackingAt: DateTime.utc(2026, 12, 20),
+      ),
+      throwsStateError,
+    );
+
+    // Dry-run preview works without opt-in and does NOT mutate ledger or checkpoint
+    final preview = await service.syncToLedger(
+      dao: dao,
+      kanakkanUserId: 'user-a',
+      minTrackingAt: DateTime.utc(2026, 12, 20),
+      dryRun: true,
+    );
+    expect(preview.importedCount, 2);
+    final keyA = GmailSyncService.cursorKeyForAccount(
+      kanakkanUserId: 'user-a',
+      gmailEmail: 'user1@gmail.com',
+    );
+    expect(storage.data[keyA], isNull);
+    expect(
+      (await dao.watchAccounts().first)
+          .firstWhere((a) => a.name == 'HDFC Bank')
+          .balancePaise,
+      50000,
+    );
+
+    // Enable opt-in and run live sync
+    await service.setAutoImportEnabled(
+      kanakkanUserId: 'user-a',
+      gmailEmail: 'user1@gmail.com',
+      enabled: true,
+    );
     final summary = await service.syncToLedger(
       dao: dao,
       kanakkanUserId: 'user-a',
@@ -210,10 +253,6 @@ void main() {
     expect(summary.failedCount, 0);
     expect(summary.isComplete, isTrue);
 
-    final keyA = GmailSyncService.cursorKeyForAccount(
-      kanakkanUserId: 'user-a',
-      gmailEmail: 'user1@gmail.com',
-    );
     final keyB = GmailSyncService.cursorKeyForAccount(
       kanakkanUserId: 'user-a',
       gmailEmail: 'user2@gmail.com',
@@ -251,6 +290,7 @@ void main() {
       dao: dao,
       kanakkanUserId: 'user-a',
       minTrackingAt: DateTime.utc(2026, 12, 20),
+      requireOptIn: false,
     );
     expect(partial.failedCount, 1);
     expect(partial.isComplete, isFalse);
@@ -264,7 +304,11 @@ void main() {
       delayFn: (_) async {},
     );
     await expectLater(
-      svc2.syncToLedger(dao: dao, kanakkanUserId: 'user-a'),
+      svc2.syncToLedger(
+        dao: dao,
+        kanakkanUserId: 'user-a',
+        requireOptIn: false,
+      ),
       throwsA(isA<GmailAuthException>()),
     );
   });

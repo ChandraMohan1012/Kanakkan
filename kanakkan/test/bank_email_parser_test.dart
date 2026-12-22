@@ -37,7 +37,7 @@ void main() {
   final now = DateTime(2026, 12, 21, 14, 30);
 
   group('BankEmailParser', () {
-    test('parses HDFC plain-text UPI debit email with explicit date', () {
+    test('parses HDFC plain-text UPI debit email with explicit date and aligned DMARC', () {
       final res = parser.parse(
         messageId: 'msg-1',
         from: 'HDFC Bank InstaAlerts <alerts@hdfcbank.net>',
@@ -45,6 +45,7 @@ void main() {
         body:
             'Dear Customer, Rs. 250.50 has been debited from account **1234 to VPA kailash@okaxis on 21-12-2026 at 10:15 AM. UPI Ref No 635512345678. Avl Bal INR 4,500.25',
         receivedAt: now,
+        authenticationResults: 'mx.google.com; dmarc=pass header.from=hdfcbank.net',
       );
 
       expect(res.status, EmailParseStatus.parsed);
@@ -71,6 +72,7 @@ void main() {
         subject: 'Transaction Alert',
         body: htmlBody,
         receivedAt: now,
+        authenticationResults: 'mx.google.com; dkim=pass header.d=canarabank.com',
       );
 
       expect(res.status, EmailParseStatus.parsed);
@@ -82,13 +84,14 @@ void main() {
       expect(txn.balancePaise, 320000);
     });
 
-    test('routes spoofed domains, deceptive display names, failed auth, and missing date/last4 to review', () {
+    test('routes spoofed domains, deceptive display names, missing/unaligned/failed auth, and missing date/last4 to review', () {
       final deceptiveDisplay = parser.parse(
         messageId: 'msg-spoof-1',
         from: '"HDFC Bank Alerts" <scammer@gmail.com>',
         subject: 'UPI txn alert',
         body: 'Rs. 500.00 debited from A/c **1234 on 21-12-2026.',
         receivedAt: now,
+        authenticationResults: 'mx.google.com; dmarc=pass header.from=gmail.com',
       );
       expect(deceptiveDisplay.status, EmailParseStatus.review);
 
@@ -98,8 +101,28 @@ void main() {
         subject: 'UPI txn alert',
         body: 'Rs. 500.00 debited from A/c **1234 on 21-12-2026.',
         receivedAt: now,
+        authenticationResults: 'mx.google.com; dmarc=pass header.from=evil-hdfcbank.net',
       );
       expect(lookalikeDomain.status, EmailParseStatus.review);
+
+      final missingAuth = parser.parse(
+        messageId: 'msg-no-auth',
+        from: 'alerts@hdfcbank.net',
+        subject: 'UPI txn alert',
+        body: 'Rs. 500.00 debited from A/c **1234 on 21-12-2026.',
+        receivedAt: now,
+      );
+      expect(missingAuth.status, EmailParseStatus.review);
+
+      final unalignedDkim = parser.parse(
+        messageId: 'msg-unaligned',
+        from: 'alerts@hdfcbank.net',
+        subject: 'UPI txn alert',
+        body: 'Rs. 500.00 debited from A/c **1234 on 21-12-2026.',
+        receivedAt: now,
+        authenticationResults: 'mx.google.com; dkim=pass header.d=mailer.example.com',
+      );
+      expect(unalignedDkim.status, EmailParseStatus.review);
 
       final failedAuth = parser.parse(
         messageId: 'msg-auth-fail',
@@ -117,6 +140,7 @@ void main() {
         subject: 'UPI txn alert',
         body: 'Rs. 500.00 debited from A/c **1234 to Kailash.',
         receivedAt: now,
+        authenticationResults: 'mx.google.com; dmarc=pass header.from=hdfcbank.net',
       );
       expect(missingDate.status, EmailParseStatus.review);
 
@@ -126,6 +150,7 @@ void main() {
         subject: 'UPI txn alert',
         body: 'Rs. 500.00 debited from your account to Kailash on 21-12-2026.',
         receivedAt: now,
+        authenticationResults: 'mx.google.com; dmarc=pass header.from=hdfcbank.net',
       );
       expect(missingLast4.status, EmailParseStatus.review);
     });

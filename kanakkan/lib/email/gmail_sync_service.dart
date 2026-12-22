@@ -113,7 +113,7 @@ class GmailSyncService {
   static const _baseUrl = 'https://gmail.googleapis.com/gmail/v1/users/me';
   static final Set<String> _inFlightAccounts = <String>{};
 
-  static String _accountScopeHash(String kanakkanUserId, String gmailEmail) {
+  static String accountScopeHash(String kanakkanUserId, String gmailEmail) {
     final uid = kanakkanUserId.trim();
     final email = gmailEmail.trim().toLowerCase();
     if (uid.isEmpty || email.isEmpty) {
@@ -126,7 +126,55 @@ class GmailSyncService {
     required String kanakkanUserId,
     required String gmailEmail,
   }) {
-    return 'kanakkan_gmail_last_sync_ms_${_accountScopeHash(kanakkanUserId, gmailEmail)}';
+    return 'kanakkan_gmail_last_sync_ms_${accountScopeHash(kanakkanUserId, gmailEmail)}';
+  }
+
+  static String optInKeyForAccount({
+    required String kanakkanUserId,
+    required String gmailEmail,
+  }) {
+    return 'kanakkan_gmail_auto_import_${accountScopeHash(kanakkanUserId, gmailEmail)}';
+  }
+
+  Future<bool> isAutoImportEnabled({
+    required String kanakkanUserId,
+    required String gmailEmail,
+  }) async {
+    final storage = _storage;
+    if (storage == null) return false;
+    try {
+      final key = optInKeyForAccount(
+        kanakkanUserId: kanakkanUserId,
+        gmailEmail: gmailEmail,
+      );
+      return (await storage.read(key: key)) == 'true';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> setAutoImportEnabled({
+    required String kanakkanUserId,
+    required String gmailEmail,
+    required bool enabled,
+  }) async {
+    final storage = _storage;
+    if (storage == null) {
+      throw StateError('Secure storage unavailable to save Gmail import setting.');
+    }
+    final key = optInKeyForAccount(
+      kanakkanUserId: kanakkanUserId,
+      gmailEmail: gmailEmail,
+    );
+    if (enabled) {
+      await storage.write(key: key, value: 'true');
+      final verified = await storage.read(key: key);
+      if (verified != 'true') {
+        throw StateError('Failed to persist Gmail auto-import preference.');
+      }
+    } else {
+      await storage.delete(key: key);
+    }
   }
 
   static String buildBankAlertQuery({
@@ -294,8 +342,9 @@ class GmailSyncService {
     } catch (_) {}
   }
 
-  /// Syncs Gmail bank alerts into [dao] with account-scoped cursor tracking,
-  /// strict sender/date verification, and multi-source deduplication.
+  /// Syncs or previews Gmail bank alerts into [dao] with account-scoped cursor
+  /// tracking, opt-in gating, strict sender/date verification, and multi-source dedupe.
+  /// When [dryRun] is true, no ledger rows, review items, or checkpoints are written.
   Future<GmailSyncSummary> syncToLedger({
     required LedgerDao dao,
     required String kanakkanUserId,
@@ -304,15 +353,37 @@ class GmailSyncService {
     int pageSize = 25,
     int maxPages = 10,
     bool promptIfNecessary = false,
+    bool dryRun = false,
+    bool requireOptIn = true,
   }) async {
-    final resolvedEmail = (gmailEmail ?? (await authClient.currentAccount())?.email ?? '')
+    final activeAccount = await authClient.currentAccount();
+    final resolvedEmail = (gmailEmail ?? activeAccount?.email ?? '')
         .trim()
         .toLowerCase();
-    final scopeHash = _accountScopeHash(kanakkanUserId, resolvedEmail);
+    if (resolvedEmail.isEmpty ||
+        (activeAccount != null &&
+            activeAccount.email.trim().toLowerCase() != resolvedEmail)) {
+      throw const GmailAuthException(
+        'Connected Gmail account does not match the expected mailbox.',
+      );
+    }
+
+    final scopeHash = accountScopeHash(kanakkanUserId, resolvedEmail);
     final cursorKey = cursorKeyForAccount(
       kanakkanUserId: kanakkanUserId,
       gmailEmail: resolvedEmail,
     );
+
+    if (!dryRun &&
+        requireOptIn &&
+        !(await isAutoImportEnabled(
+          kanakkanUserId: kanakkanUserId,
+          gmailEmail: resolvedEmail,
+        ))) {
+      throw StateError(
+        'Gmail auto-import is disabled. Run a read-only preview and enable it first.',
+      );
+    }
 
     if (_inFlightAccounts.contains(scopeHash)) {
       throw StateError('Gmail sync already in progress for this account.');
@@ -362,17 +433,37 @@ class GmailSyncService {
             res.status == EmailParseStatus.unreadable ||
             res.transaction == null) {
           review++;
+          final candidate = res.transaction;
+          final domain =
+              BankEmailParser.extractSenderDomain(msg.from) ?? 'unknown';
+          final reason = res.reason ?? 'Requires manual review';
           reviewItems.add(
             EmailReviewItem(
               messageId: msg.id,
-              senderDomain:
-                  BankEmailParser.extractSenderDomain(msg.from) ?? 'unknown',
-              reason: res.reason ?? 'Requires manual review',
-              bankName: res.transaction?.bankName,
-              amountPaise: res.transaction?.amountPaise,
+              senderDomain: domain,
+              reason: reason,
+              bankName: candidate?.bankName,
+              amountPaise: candidate?.amountPaise,
               receivedAt: msg.receivedAt,
             ),
           );
+          if (!dryRun && candidate != null && candidate.amountPaise > 0) {
+            await dao.upsertEmailReviewItem(
+              ownerScope: scopeHash,
+              messageId: msg.id,
+              bankName: candidate.bankName,
+              senderDomain: domain,
+              type: candidate.type,
+              amountPaise: candidate.amountPaise,
+              last4: candidate.last4,
+              payee: candidate.payee,
+              upiRef: candidate.upiRef,
+              upiVpa: candidate.upiVpa,
+              reason: reason,
+              transactionTimestamp: candidate.timestamp,
+              receivedAt: msg.receivedAt,
+            );
+          }
           continue;
         }
 
@@ -401,6 +492,7 @@ class GmailSyncService {
           reportedBalancePaise: txn.balancePaise,
           isAtmWithdrawal: txn.isAtmWithdrawal,
           minTrackingAt: minTrackingAt,
+          dryRun: dryRun,
         );
 
         switch (outcome) {
@@ -412,20 +504,38 @@ class GmailSyncService {
             beforeCutoff++;
           case EmailRecordOutcome.review:
             review++;
+            const reason = 'Account match ambiguous or missing';
             reviewItems.add(
               EmailReviewItem(
                 messageId: msg.id,
                 senderDomain: txn.senderDomain,
-                reason: 'Account match ambiguous or missing',
+                reason: reason,
                 bankName: txn.bankName,
                 amountPaise: txn.amountPaise,
                 receivedAt: txn.receivedAt,
               ),
             );
+            if (!dryRun) {
+              await dao.upsertEmailReviewItem(
+                ownerScope: scopeHash,
+                messageId: msg.id,
+                bankName: txn.bankName,
+                senderDomain: txn.senderDomain,
+                type: txn.type,
+                amountPaise: txn.amountPaise,
+                last4: txn.last4,
+                payee: txn.payee,
+                upiRef: txn.upiRef,
+                upiVpa: txn.upiVpa,
+                reason: reason,
+                transactionTimestamp: txn.timestamp,
+                receivedAt: txn.receivedAt,
+              );
+            }
         }
       }
 
-      if (pageResult.isComplete && pageResult.failedCount == 0) {
+      if (!dryRun && pageResult.isComplete && pageResult.failedCount == 0) {
         await _writeLastSyncAt(cursorKey, syncStartedAt);
       }
 

@@ -199,14 +199,56 @@ class BankEmailParser {
     return null;
   }
 
-  /// Checks whether Gmail's Authentication-Results indicates failed auth.
-  static bool hasFailedAuthentication(String? authResultsHeader) {
+  /// Verifies aligned DMARC/DKIM/SPF authentication evidence from Gmail's
+  /// `Authentication-Results` header. Absent, failed, or unaligned evidence
+  /// returns false so the message is routed to manual review.
+  static bool hasValidAlignedAuthentication(
+    String? authResultsHeader,
+    String senderDomain,
+  ) {
     if (authResultsHeader == null || authResultsHeader.trim().isEmpty) {
       return false;
     }
     final lower = authResultsHeader.toLowerCase();
-    return RegExp(r'\b(?:spf|dkim|dmarc)=(?:fail|softfail|permerror)\b')
-        .hasMatch(lower);
+    if (RegExp(r'\b(?:spf|dkim|dmarc)=(?:fail|softfail|permerror|temperror)\b')
+        .hasMatch(lower)) {
+      return false;
+    }
+
+    // 1. DMARC pass (aligned with From domain by definition; verify header.from if present).
+    final dmarcMatch = RegExp(
+      r'\bdmarc=pass\b(?:[^;]*\bheader\.from=([a-z0-9.-]+))?',
+    ).firstMatch(lower);
+    if (dmarcMatch != null) {
+      final headerFrom = dmarcMatch.group(1);
+      if (headerFrom == null || domainMatchesAllowed(headerFrom, senderDomain) || domainMatchesAllowed(senderDomain, headerFrom)) {
+        return true;
+      }
+      return false;
+    }
+
+    // 2. DKIM pass with aligned header.d or header.i domain.
+    for (final m in RegExp(r'\bdkim=pass\b[^;]*\bheader\.d=([a-z0-9.-]+)')
+        .allMatches(lower)) {
+      final dkimDomain = m.group(1)!;
+      if (domainMatchesAllowed(senderDomain, dkimDomain) ||
+          domainMatchesAllowed(dkimDomain, senderDomain)) {
+        return true;
+      }
+    }
+
+    // 3. SPF pass with aligned smtp.mailfrom domain.
+    for (final m in RegExp(
+      r'\bspf=pass\b[^;]*\bsmtp\.mailfrom=[^;\s]*@([a-z0-9.-]+)',
+    ).allMatches(lower)) {
+      final spfDomain = m.group(1)!;
+      if (domainMatchesAllowed(spfDomain, senderDomain) ||
+          domainMatchesAllowed(senderDomain, spfDomain)) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   /// Parses an explicit Indian bank transaction date/time from email text.
@@ -301,19 +343,12 @@ class BankEmailParser {
     if (senderDomain == null) {
       return EmailParseResult.review('Missing sender email domain');
     }
-    if (hasFailedAuthentication(authenticationResults)) {
-      return EmailParseResult.review('Sender failed email authentication');
-    }
 
     final verifiedBank = matchVerifiedBankByFrom(from);
-    if (verifiedBank == null) {
-      return EmailParseResult.review(
-        'Unverified sender domain ($senderDomain)',
-      );
-    }
+    final bankLabel = verifiedBank?.shortName ?? 'Unknown Bank';
 
     final smsResult = _smsParser.parse(
-      sender: verifiedBank.shortName,
+      sender: bankLabel,
       body: combined,
       receivedAt: receivedAt,
     );
@@ -321,74 +356,26 @@ class BankEmailParser {
     if (smsResult.status == SmsParseStatus.ignored) {
       return EmailParseResult.ignored(smsResult.reason ?? 'Ignored email');
     }
-    if (smsResult.status == SmsParseStatus.unreadable ||
-        smsResult.transaction == null) {
-      return EmailParseResult.unreadable(
-        smsResult.reason ?? 'Unreadable banking email',
-      );
-    }
 
-    final base = smsResult.transaction!;
-    final last4 = base.last4 ?? _emailLast4Regex.firstMatch(combined)?.group(1);
-    final upiRef = base.upiRef ?? _emailRefRegex.firstMatch(combined)?.group(1);
-    var payee = base.payee;
-    if (!base.isAtmWithdrawal &&
-        (payee == verifiedBank.shortName || payee == 'Bank' || payee.isEmpty)) {
-      final emailPayee = _emailPayeeRegex.firstMatch(combined)?.group(1)?.trim();
-      if (emailPayee != null && emailPayee.isNotEmpty) {
-        payee = emailPayee;
+    ParsedEmailTransaction? buildCandidate(DateTime ts) {
+      if (smsResult.status != SmsParseStatus.parsed ||
+          smsResult.transaction == null) {
+        return null;
       }
-    }
-
-    final explicitTs = extractExplicitTransactionTimestamp(combined);
-    if (explicitTs == null) {
-      return EmailParseResult.review(
-        'Missing or ambiguous transaction date',
-        candidate: ParsedEmailTransaction(
-          messageId: messageId,
-          bankName: verifiedBank.shortName,
-          senderDomain: senderDomain,
-          type: base.type,
-          amountPaise: base.amountPaise,
-          last4: last4,
-          payee: payee,
-          upiRef: upiRef,
-          upiVpa: base.upiVpa,
-          balancePaise: base.balancePaise,
-          timestamp: receivedAt,
-          receivedAt: receivedAt,
-          isSalaryCandidate: base.isSalaryCandidate,
-          isAtmWithdrawal: base.isAtmWithdrawal,
-        ),
-      );
-    }
-
-    if (last4 == null || last4.trim().isEmpty) {
-      return EmailParseResult.review(
-        'Missing account suffix (last 4 digits)',
-        candidate: ParsedEmailTransaction(
-          messageId: messageId,
-          bankName: verifiedBank.shortName,
-          senderDomain: senderDomain,
-          type: base.type,
-          amountPaise: base.amountPaise,
-          last4: null,
-          payee: payee,
-          upiRef: upiRef,
-          upiVpa: base.upiVpa,
-          balancePaise: base.balancePaise,
-          timestamp: explicitTs,
-          receivedAt: receivedAt,
-          isSalaryCandidate: base.isSalaryCandidate,
-          isAtmWithdrawal: base.isAtmWithdrawal,
-        ),
-      );
-    }
-
-    return EmailParseResult.parsed(
-      ParsedEmailTransaction(
+      final base = smsResult.transaction!;
+      final last4 = base.last4 ?? _emailLast4Regex.firstMatch(combined)?.group(1);
+      final upiRef = base.upiRef ?? _emailRefRegex.firstMatch(combined)?.group(1);
+      var payee = base.payee;
+      if (!base.isAtmWithdrawal &&
+          (payee == bankLabel || payee == 'Bank' || payee.isEmpty)) {
+        final emailPayee = _emailPayeeRegex.firstMatch(combined)?.group(1)?.trim();
+        if (emailPayee != null && emailPayee.isNotEmpty) {
+          payee = emailPayee;
+        }
+      }
+      return ParsedEmailTransaction(
         messageId: messageId,
-        bankName: verifiedBank.shortName,
+        bankName: bankLabel,
         senderDomain: senderDomain,
         type: base.type,
         amountPaise: base.amountPaise,
@@ -397,11 +384,52 @@ class BankEmailParser {
         upiRef: upiRef,
         upiVpa: base.upiVpa,
         balancePaise: base.balancePaise,
-        timestamp: explicitTs,
+        timestamp: ts,
         receivedAt: receivedAt,
         isSalaryCandidate: base.isSalaryCandidate,
         isAtmWithdrawal: base.isAtmWithdrawal,
-      ),
-    );
+      );
+    }
+
+    final explicitTs = extractExplicitTransactionTimestamp(combined);
+    final candidate = buildCandidate(explicitTs ?? receivedAt);
+
+    if (verifiedBank == null) {
+      return EmailParseResult.review(
+        'Unverified sender domain ($senderDomain)',
+        candidate: candidate,
+      );
+    }
+
+    if (!hasValidAlignedAuthentication(authenticationResults, senderDomain)) {
+      return EmailParseResult.review(
+        'Missing or unaligned email authentication ($senderDomain)',
+        candidate: candidate,
+      );
+    }
+
+    if (smsResult.status == SmsParseStatus.unreadable ||
+        smsResult.transaction == null ||
+        candidate == null) {
+      return EmailParseResult.unreadable(
+        smsResult.reason ?? 'Unreadable banking email',
+      );
+    }
+
+    if (explicitTs == null) {
+      return EmailParseResult.review(
+        'Missing or ambiguous transaction date',
+        candidate: candidate,
+      );
+    }
+
+    if (candidate.last4 == null || candidate.last4!.trim().isEmpty) {
+      return EmailParseResult.review(
+        'Missing account suffix (last 4 digits)',
+        candidate: candidate,
+      );
+    }
+
+    return EmailParseResult.parsed(candidate);
   }
 }
