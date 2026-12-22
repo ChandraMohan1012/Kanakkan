@@ -139,7 +139,8 @@ void main() {
 
   test('GmailSyncService.syncToLedger imports new email, dedupes repeat, and updates config',
       () async {
-    final ts = DateTime(2026, 12, 21, 15, 0);
+    // 15:00 IST expressed in UTC so the test is identical on UTC CI runners and IST machines.
+    final ts = DateTime.utc(2026, 12, 21, 9, 30).toLocal();
     final encoded = base64Url.encode(
       utf8.encode(
         'Rs. 150.00 debited from A/c **1234 to VPA tea@okaxis on 21-12-2026 at 15:00. UPI Ref 111222333444.',
