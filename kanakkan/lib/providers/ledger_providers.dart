@@ -79,7 +79,9 @@ final supabaseSyncProvider = Provider<SupabaseSyncService>((ref) {
 });
 
 final gmailAuthClientProvider = Provider<GmailAuthClient>((ref) {
-  return GoogleSignInGmailAuthClient();
+  return GoogleSignInGmailAuthClient(
+    serverClientId: const String.fromEnvironment('GOOGLE_WEB_CLIENT_ID'),
+  );
 });
 
 final gmailAccountProvider = FutureProvider<GmailAccountInfo?>((ref) {
@@ -89,7 +91,9 @@ final gmailAccountProvider = FutureProvider<GmailAccountInfo?>((ref) {
 final gmailSyncServiceProvider = Provider<GmailSyncService>((ref) {
   return GmailSyncService(
     authClient: ref.watch(gmailAuthClientProvider),
-    secureStorage: const FlutterSecureStorage(),
+    secureStorage: const FlutterSecureStorage(
+      aOptions: AndroidOptions(resetOnError: false),
+    ),
   );
 });
 

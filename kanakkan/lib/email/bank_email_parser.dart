@@ -1,11 +1,12 @@
 import '../core/constants/bank_catalog.dart';
 import '../sms/sms_parser.dart';
 
-enum EmailParseStatus { parsed, ignored, unreadable }
+enum EmailParseStatus { parsed, ignored, review, unreadable }
 
 class ParsedEmailTransaction {
   final String messageId;
   final String bankName;
+  final String senderDomain;
   final String type; // 'debit' or 'credit'
   final int amountPaise;
   final String? last4;
@@ -14,12 +15,14 @@ class ParsedEmailTransaction {
   final String? upiVpa;
   final int? balancePaise;
   final DateTime timestamp;
+  final DateTime receivedAt;
   final bool isSalaryCandidate;
   final bool isAtmWithdrawal;
 
   const ParsedEmailTransaction({
     required this.messageId,
     required this.bankName,
+    required this.senderDomain,
     required this.type,
     required this.amountPaise,
     this.last4,
@@ -28,6 +31,7 @@ class ParsedEmailTransaction {
     this.upiVpa,
     this.balancePaise,
     required this.timestamp,
+    required this.receivedAt,
     this.isSalaryCandidate = false,
     this.isAtmWithdrawal = false,
   });
@@ -50,6 +54,13 @@ class EmailParseResult {
   factory EmailParseResult.ignored(String reason) =>
       EmailParseResult._(status: EmailParseStatus.ignored, reason: reason);
 
+  factory EmailParseResult.review(String reason, {ParsedEmailTransaction? candidate}) =>
+      EmailParseResult._(
+        status: EmailParseStatus.review,
+        transaction: candidate,
+        reason: reason,
+      );
+
   factory EmailParseResult.unreadable(String reason) =>
       EmailParseResult._(status: EmailParseStatus.unreadable, reason: reason);
 }
@@ -62,9 +73,9 @@ class BankEmailParser {
   final SmsParser _smsParser;
 
   static final RegExp _invalidStatusRegex = RegExp(
-    r'\b(?:failed|unsuccessful|declined|pending|processing|'
-    r'cancelled|canceled|rejected|timed out|not successful|'
-    r'will be refunded|refund initiated)\b',
+    r'\b(?:transaction\s+(?:has\s+)?(?:failed|declined)|payment\s+(?:failed|declined|pending|unsuccessful)|'
+    r'(?:is|was)\s+(?:failed|unsuccessful|declined|pending|cancelled|canceled|rejected|timed\s*out)|'
+    r'will\s+be\s+refunded|refund\s+initiated)\b',
     caseSensitive: false,
   );
 
@@ -90,15 +101,57 @@ class BankEmailParser {
     caseSensitive: false,
   );
 
+  static final RegExp _mailboxRegex = RegExp(
+    r'([A-Za-z0-9.!#$%&*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)',
+  );
+
+  static final RegExp _isoTimestampRegex = RegExp(
+    r'\b(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})(?::(\d{2}))?(Z|[+-]\d{2}:?\d{2})?\b',
+  );
+
+  static final RegExp _numericDateTimeRegex = RegExp(
+    r'\b(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})(?:\s+(?:at\s+)?(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?\b',
+    caseSensitive: false,
+  );
+
+  static const _months = <String, int>{
+    'jan': 1,
+    'feb': 2,
+    'mar': 3,
+    'apr': 4,
+    'may': 5,
+    'jun': 6,
+    'jul': 7,
+    'aug': 8,
+    'sep': 9,
+    'oct': 10,
+    'nov': 11,
+    'dec': 12,
+  };
+
+  static final RegExp _namedDateTimeRegex = RegExp(
+    r'\b(\d{1,2})[-\s](Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[-\s,]*(20\d{2}|\d{2})(?:\s+(?:at\s+)?(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?\b',
+    caseSensitive: false,
+  );
+
   /// Strips HTML markup and normalizes whitespace into readable text.
   static String stripHtml(String raw) {
     if (!raw.contains('<') && !raw.contains('&')) {
       return raw.replaceAll(RegExp(r'\s+'), ' ').trim();
     }
     var text = raw
-        .replaceAll(RegExp(r'<style[^>]*>.*?</style>', caseSensitive: false, dotAll: true), ' ')
-        .replaceAll(RegExp(r'<script[^>]*>.*?</script>', caseSensitive: false, dotAll: true), ' ')
-        .replaceAll(RegExp(r'<(?:br|p|div|tr|li|h[1-6])[^>]*>', caseSensitive: false), ' ')
+        .replaceAll(
+          RegExp(r'<style[^>]*>.*?</style>', caseSensitive: false, dotAll: true),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(r'<script[^>]*>.*?</script>', caseSensitive: false, dotAll: true),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(r'<(?:br|p|div|tr|li|h[1-6])[^>]*>', caseSensitive: false),
+          ' ',
+        )
         .replaceAll(RegExp(r'<[^>]+>'), ' ');
 
     text = text
@@ -114,26 +167,112 @@ class BankEmailParser {
     return text.replaceAll(RegExp(r'\s+'), ' ').trim();
   }
 
-  static String inferBankName({
-    required String from,
-    required String subject,
-    required String body,
-  }) {
-    final fromLower = from.toLowerCase();
+  /// Extracts the actual mailbox domain from a `From` header, ignoring display names.
+  static String? extractSenderDomain(String fromHeader) {
+    final bracketMatch = RegExp(r'<([^<>]+)>').firstMatch(fromHeader);
+    final candidate = bracketMatch?.group(1) ?? fromHeader;
+    final mailbox = _mailboxRegex.firstMatch(candidate)?.group(1);
+    if (mailbox == null) return null;
+    final atIndex = mailbox.lastIndexOf('@');
+    if (atIndex <= 0 || atIndex == mailbox.length - 1) return null;
+    return mailbox.substring(atIndex + 1).trim().toLowerCase();
+  }
+
+  static bool domainMatchesAllowed(String actualDomain, String allowedDomain) {
+    final actual = actualDomain.trim().toLowerCase();
+    final allowed = allowedDomain.trim().toLowerCase();
+    if (actual.isEmpty || allowed.isEmpty) return false;
+    return actual == allowed || actual.endsWith('.$allowed');
+  }
+
+  /// Verifies sender solely by mailbox domain against [BankCatalog.supportedBanks].
+  static BankProfile? matchVerifiedBankByFrom(String fromHeader) {
+    final domain = extractSenderDomain(fromHeader);
+    if (domain == null) return null;
     for (final bank in BankCatalog.supportedBanks) {
-      for (final domain in bank.emailDomains) {
-        if (fromLower.contains(domain.toLowerCase())) {
-          return bank.shortName;
+      for (final allowed in bank.emailDomains) {
+        if (domainMatchesAllowed(domain, allowed)) {
+          return bank;
         }
       }
     }
-    final bySubject = BankCatalog.findByName('$from $subject');
-    if (bySubject != null) return bySubject.shortName;
+    return null;
+  }
 
-    final byBody = BankCatalog.findByName(body);
-    if (byBody != null) return byBody.shortName;
+  /// Checks whether Gmail's Authentication-Results indicates failed auth.
+  static bool hasFailedAuthentication(String? authResultsHeader) {
+    if (authResultsHeader == null || authResultsHeader.trim().isEmpty) {
+      return false;
+    }
+    final lower = authResultsHeader.toLowerCase();
+    return RegExp(r'\b(?:spf|dkim|dmarc)=(?:fail|softfail|permerror)\b')
+        .hasMatch(lower);
+  }
 
-    return 'Bank';
+  /// Parses an explicit Indian bank transaction date/time from email text.
+  /// Confirmed Indian local times are interpreted in IST (UTC+05:30).
+  static DateTime? extractExplicitTransactionTimestamp(String text) {
+    final isoMatch = _isoTimestampRegex.firstMatch(text);
+    if (isoMatch != null) {
+      final parsed = DateTime.tryParse(isoMatch.group(0)!);
+      if (parsed != null) return parsed.toLocal();
+    }
+
+    DateTime? buildIst(
+      int year,
+      int month,
+      int day,
+      int hour,
+      int minute,
+      int second,
+    ) {
+      if (year < 2000 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+        return null;
+      }
+      if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) {
+        return null;
+      }
+      // Construct IST (UTC+05:30) and convert to local DateTime.
+      final utc = DateTime.utc(year, month, day, hour, minute, second)
+          .subtract(const Duration(hours: 5, minutes: 30));
+      return utc.toLocal();
+    }
+
+    int resolveHour(int rawHour, String? amPm) {
+      if (amPm == null) return rawHour;
+      final upper = amPm.toUpperCase();
+      if (upper == 'PM' && rawHour < 12) return rawHour + 12;
+      if (upper == 'AM' && rawHour == 12) return 0;
+      return rawHour;
+    }
+
+    final namedMatch = _namedDateTimeRegex.firstMatch(text);
+    if (namedMatch != null) {
+      final day = int.parse(namedMatch.group(1)!);
+      final month = _months[namedMatch.group(2)!.toLowerCase()]!;
+      final rawYear = int.parse(namedMatch.group(3)!);
+      final year = rawYear < 100 ? 2000 + rawYear : rawYear;
+      final rawHour = int.tryParse(namedMatch.group(4) ?? '') ?? 12;
+      final minute = int.tryParse(namedMatch.group(5) ?? '') ?? 0;
+      final second = int.tryParse(namedMatch.group(6) ?? '') ?? 0;
+      final hour = resolveHour(rawHour, namedMatch.group(7));
+      return buildIst(year, month, day, hour, minute, second);
+    }
+
+    final numMatch = _numericDateTimeRegex.firstMatch(text);
+    if (numMatch != null) {
+      final day = int.parse(numMatch.group(1)!);
+      final month = int.parse(numMatch.group(2)!);
+      final rawYear = int.parse(numMatch.group(3)!);
+      final year = rawYear < 100 ? 2000 + rawYear : rawYear;
+      final rawHour = int.tryParse(numMatch.group(4) ?? '') ?? 12;
+      final minute = int.tryParse(numMatch.group(5) ?? '') ?? 0;
+      final second = int.tryParse(numMatch.group(6) ?? '') ?? 0;
+      final hour = resolveHour(rawHour, numMatch.group(7));
+      return buildIst(year, month, day, hour, minute, second);
+    }
+
+    return null;
   }
 
   EmailParseResult parse({
@@ -142,6 +281,7 @@ class BankEmailParser {
     required String subject,
     required String body,
     required DateTime receivedAt,
+    String? authenticationResults,
   }) {
     final cleanSubject = stripHtml(subject);
     final cleanBody = stripHtml(body);
@@ -150,21 +290,30 @@ class BankEmailParser {
     if (combined.isEmpty) {
       return EmailParseResult.ignored('Empty email');
     }
-    if (_invalidStatusRegex.hasMatch(combined)) {
-      return EmailParseResult.ignored('Failed, pending, or declined transaction');
-    }
     if (_statementOrPromoRegex.hasMatch(cleanSubject)) {
       return EmailParseResult.ignored('Statement or promotional email');
     }
+    if (_invalidStatusRegex.hasMatch(combined)) {
+      return EmailParseResult.ignored('Failed, pending, or declined transaction');
+    }
 
-    final bankName = inferBankName(
-      from: from,
-      subject: cleanSubject,
-      body: cleanBody,
-    );
+    final senderDomain = extractSenderDomain(from);
+    if (senderDomain == null) {
+      return EmailParseResult.review('Missing sender email domain');
+    }
+    if (hasFailedAuthentication(authenticationResults)) {
+      return EmailParseResult.review('Sender failed email authentication');
+    }
+
+    final verifiedBank = matchVerifiedBankByFrom(from);
+    if (verifiedBank == null) {
+      return EmailParseResult.review(
+        'Unverified sender domain ($senderDomain)',
+      );
+    }
 
     final smsResult = _smsParser.parse(
-      sender: bankName,
+      sender: verifiedBank.shortName,
       body: combined,
       receivedAt: receivedAt,
     );
@@ -184,17 +333,63 @@ class BankEmailParser {
     final upiRef = base.upiRef ?? _emailRefRegex.firstMatch(combined)?.group(1);
     var payee = base.payee;
     if (!base.isAtmWithdrawal &&
-        (payee == bankName || payee == 'Bank' || payee.isEmpty)) {
+        (payee == verifiedBank.shortName || payee == 'Bank' || payee.isEmpty)) {
       final emailPayee = _emailPayeeRegex.firstMatch(combined)?.group(1)?.trim();
       if (emailPayee != null && emailPayee.isNotEmpty) {
         payee = emailPayee;
       }
     }
 
+    final explicitTs = extractExplicitTransactionTimestamp(combined);
+    if (explicitTs == null) {
+      return EmailParseResult.review(
+        'Missing or ambiguous transaction date',
+        candidate: ParsedEmailTransaction(
+          messageId: messageId,
+          bankName: verifiedBank.shortName,
+          senderDomain: senderDomain,
+          type: base.type,
+          amountPaise: base.amountPaise,
+          last4: last4,
+          payee: payee,
+          upiRef: upiRef,
+          upiVpa: base.upiVpa,
+          balancePaise: base.balancePaise,
+          timestamp: receivedAt,
+          receivedAt: receivedAt,
+          isSalaryCandidate: base.isSalaryCandidate,
+          isAtmWithdrawal: base.isAtmWithdrawal,
+        ),
+      );
+    }
+
+    if (last4 == null || last4.trim().isEmpty) {
+      return EmailParseResult.review(
+        'Missing account suffix (last 4 digits)',
+        candidate: ParsedEmailTransaction(
+          messageId: messageId,
+          bankName: verifiedBank.shortName,
+          senderDomain: senderDomain,
+          type: base.type,
+          amountPaise: base.amountPaise,
+          last4: null,
+          payee: payee,
+          upiRef: upiRef,
+          upiVpa: base.upiVpa,
+          balancePaise: base.balancePaise,
+          timestamp: explicitTs,
+          receivedAt: receivedAt,
+          isSalaryCandidate: base.isSalaryCandidate,
+          isAtmWithdrawal: base.isAtmWithdrawal,
+        ),
+      );
+    }
+
     return EmailParseResult.parsed(
       ParsedEmailTransaction(
         messageId: messageId,
-        bankName: bankName,
+        bankName: verifiedBank.shortName,
+        senderDomain: senderDomain,
         type: base.type,
         amountPaise: base.amountPaise,
         last4: last4,
@@ -202,7 +397,8 @@ class BankEmailParser {
         upiRef: upiRef,
         upiVpa: base.upiVpa,
         balancePaise: base.balancePaise,
-        timestamp: receivedAt,
+        timestamp: explicitTs,
+        receivedAt: receivedAt,
         isSalaryCandidate: base.isSalaryCandidate,
         isAtmWithdrawal: base.isAtmWithdrawal,
       ),

@@ -5,6 +5,13 @@ import 'package:crypto/crypto.dart';
 class DedupeEngine {
   DedupeEngine._();
 
+  static String? normalizeRef(String? rawRef) {
+    final trimmed = rawRef?.trim() ?? '';
+    if (trimmed.isEmpty) return null;
+    final cleaned = trimmed.replaceAll(RegExp(r'[^A-Za-z0-9]'), '').toLowerCase();
+    return cleaned.isEmpty ? null : cleaned;
+  }
+
   static String computeHash({
     required String type,
     required int amountPaise,
@@ -13,9 +20,9 @@ class DedupeEngine {
     required String payee,
     String? upiRef,
   }) {
-    final cleanRef = upiRef?.trim() ?? '';
-    if (cleanRef.isNotEmpty) {
-      return _sha256('ref:$type:${cleanRef.toLowerCase()}');
+    final cleanRef = normalizeRef(upiRef);
+    if (cleanRef != null) {
+      return _sha256('ref:$type:$cleanRef');
     }
 
     final eventMs = timestamp.millisecondsSinceEpoch;

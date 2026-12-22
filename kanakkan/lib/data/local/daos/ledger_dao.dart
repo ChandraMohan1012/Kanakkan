@@ -3,6 +3,8 @@ import 'package:uuid/uuid.dart';
 
 import '../app_database.dart';
 
+enum EmailRecordOutcome { inserted, deduplicated, review, beforeCutoff }
+
 class BankSetupInput {
   final String name;
   final String? last4;
@@ -1293,9 +1295,9 @@ class LedgerDao {
     );
   }
 
-  /// Atomically records a parsed bank alert email transaction with multi-source
-  /// deduplication across SMS, UPI notifications, and previously synced emails.
-  Future<bool> recordEmailTransaction({
+  /// Atomically records a parsed bank alert email transaction with strict account
+  /// matching, opening-balance cutoff protection, and multi-source deduplication.
+  Future<EmailRecordOutcome> recordEmailTransaction({
     required String bankName,
     required String type,
     required int amountPaise,
@@ -1306,22 +1308,189 @@ class LedgerDao {
     String? upiVpa,
     int? reportedBalancePaise,
     bool isAtmWithdrawal = false,
-  }) {
-    return _recordAutoCapturedBankTransaction(
-      bankName: bankName,
-      type: type,
-      amountPaise: amountPaise,
-      payee: payee,
-      timestamp: timestamp,
-      dedupeHash: dedupeHash,
-      note: 'Gmail alert ($bankName)',
-      last4: last4,
-      upiVpa: upiVpa,
-      reportedBalancePaise: reportedBalancePaise,
-      isAtmWithdrawal: isAtmWithdrawal,
-      crossSourceWindow: const Duration(minutes: 5),
-      crossSources: const ['sms', 'gpay', 'upi_notif', 'phonepe', 'paytm'],
-    );
+    DateTime? minTrackingAt,
+  }) async {
+    final cleanLast4 = last4?.trim() ?? '';
+    if (cleanLast4.isEmpty || amountPaise <= 0) {
+      return EmailRecordOutcome.review;
+    }
+
+    final now = DateTime.now();
+
+    return db.transaction(() async {
+      final existingTxn = await (db.select(
+        db.transactions,
+      )..where((t) => t.dedupeHash.equals(dedupeHash))).getSingleOrNull();
+      if (existingTxn != null) return EmailRecordOutcome.deduplicated;
+
+      final activeAccounts =
+          await (db.select(db.accounts)..where(
+                (a) =>
+                    a.isDeleted.equals(false) &
+                    a.isActive.equals(true) &
+                    a.isCash.equals(false),
+              ))
+              .get();
+
+      final sameLast4 = activeAccounts.where((a) {
+        final accLast4 = a.last4?.trim() ?? '';
+        if (accLast4.isEmpty) return false;
+        return accLast4 == cleanLast4 ||
+            accLast4.endsWith(cleanLast4) ||
+            cleanLast4.endsWith(accLast4);
+      }).toList();
+
+      Account? matchedAccount;
+      if (sameLast4.length == 1) {
+        matchedAccount = sameLast4.first;
+      } else if (sameLast4.length > 1) {
+        final bankMatches = sameLast4
+            .where((a) => a.name.toLowerCase().contains(bankName.toLowerCase()))
+            .toList();
+        if (bankMatches.length == 1) {
+          matchedAccount = bankMatches.first;
+        } else {
+          return EmailRecordOutcome.review;
+        }
+      } else {
+        return EmailRecordOutcome.review;
+      }
+
+      if (minTrackingAt != null && timestamp.isBefore(minTrackingAt)) {
+        return EmailRecordOutcome.beforeCutoff;
+      }
+
+      final windowStart = timestamp.subtract(const Duration(minutes: 5));
+      final windowEnd = timestamp.add(const Duration(minutes: 5));
+      final recentSame =
+          await (db.select(db.transactions)..where(
+                (t) =>
+                    t.isDeleted.equals(false) &
+                    t.accountId.equals(matchedAccount!.id) &
+                    t.source.isIn(['sms', 'gpay', 'upi_notif', 'phonepe', 'paytm']) &
+                    t.type.equals(type) &
+                    t.amountPaise.equals(amountPaise) &
+                    t.timestamp.isBiggerOrEqualValue(windowStart) &
+                    t.timestamp.isSmallerOrEqualValue(windowEnd),
+              ))
+              .get();
+
+      if (_hasCrossSourceMatch(recentSame, payee, incomingUpiVpa: upiVpa)) {
+        await _queueMatch(
+          hash: dedupeHash,
+          source: 'sms',
+          type: type,
+          amountPaise: amountPaise,
+          timestamp: timestamp,
+          payee: payee,
+        );
+        return EmailRecordOutcome.deduplicated;
+      }
+
+      final incomingLower = payee.trim().toLowerCase();
+      if (recentSame.isNotEmpty &&
+          (incomingLower.isEmpty || _genericPayees.contains(incomingLower))) {
+        return EmailRecordOutcome.review;
+      }
+
+      final newerTxn =
+          await (db.select(db.transactions)
+                ..where(
+                  (t) =>
+                      t.isDeleted.equals(false) &
+                      t.accountId.equals(matchedAccount!.id) &
+                      t.timestamp.isBiggerThanValue(timestamp),
+                )
+                ..limit(1))
+              .getSingleOrNull();
+
+      final delta = type == 'debit' ? -amountPaise : amountPaise;
+      final expectedBalance = matchedAccount.balancePaise + delta;
+      final nextBalance = newerTxn != null
+          ? expectedBalance
+          : (reportedBalancePaise ?? expectedBalance);
+
+      await (db.update(
+        db.accounts,
+      )..where((a) => a.id.equals(matchedAccount!.id))).write(
+        AccountsCompanion(
+          balancePaise: Value(nextBalance),
+          updatedAt: Value(now),
+          isSynced: const Value(false),
+        ),
+      );
+
+      final matchedRule = isAtmWithdrawal
+          ? null
+          : await _findMatchingRule(payee: payee, upiVpa: upiVpa);
+      final effectivePayee = payee.trim();
+      final resolved = isAtmWithdrawal
+          ? (type: 'transfer', bucket: null)
+          : await _resolveIncomingCreditAsFriendOrLoan(
+              type: type,
+              amountPaise: amountPaise,
+              payee: payee,
+              effectivePayee: effectivePayee,
+              ruleBucket: matchedRule?.bucket,
+              now: now,
+            );
+
+      if (isAtmWithdrawal) {
+        final cashWallet =
+            await (db.select(db.accounts)
+                  ..where(
+                    (a) =>
+                        a.isDeleted.equals(false) &
+                        a.isActive.equals(true) &
+                        a.isCash.equals(true),
+                  )
+                  ..limit(1))
+                .getSingleOrNull();
+        if (cashWallet != null) {
+          await (db.update(
+            db.accounts,
+          )..where((a) => a.id.equals(cashWallet.id))).write(
+            AccountsCompanion(
+              balancePaise: Value(cashWallet.balancePaise + amountPaise),
+              updatedAt: Value(now),
+              isSynced: const Value(false),
+            ),
+          );
+        }
+      }
+
+      final activeCycle =
+          await (db.select(db.salaryCycles)
+                ..where(
+                  (c) => c.isDeleted.equals(false) & c.isActive.equals(true),
+                )
+                ..orderBy([(c) => OrderingTerm.desc(c.startDate)])
+                ..limit(1))
+              .getSingleOrNull();
+
+      await db
+          .into(db.transactions)
+          .insert(
+            TransactionsCompanion.insert(
+              id: _uuid.v4(),
+              accountId: matchedAccount.id,
+              cycleId: Value(activeCycle?.id),
+              type: resolved.type,
+              amountPaise: amountPaise,
+              payee: effectivePayee,
+              categoryId: Value(matchedRule?.categoryId),
+              bucket: Value(resolved.bucket),
+              source: 'sms',
+              note: Value('Gmail alert ($bankName)'),
+              upiVpa: Value(upiVpa),
+              dedupeHash: Value(dedupeHash),
+              timestamp: timestamp,
+              updatedAt: Value(now),
+            ),
+          );
+
+      return EmailRecordOutcome.inserted;
+    });
   }
 
   Future<bool> _recordAutoCapturedBankTransaction({

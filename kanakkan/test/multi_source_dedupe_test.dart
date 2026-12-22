@@ -12,6 +12,9 @@ import 'package:kanakkan/sms/dedupe_engine.dart';
 
 class _FakeAuth implements GmailAuthClient {
   @override
+  bool get isConfigured => true;
+
+  @override
   Future<GmailAccountInfo> connect() async =>
       const GmailAccountInfo(email: 'test@gmail.com');
 
@@ -53,7 +56,7 @@ void main() {
     await db.close();
   });
 
-  test('recordEmailTransaction deduplicates against SMS & UPI within 5 mins',
+  test('recordEmailTransaction deduplicates against SMS & protects cutoff and unmatched accounts',
       () async {
     final ts = DateTime(2026, 12, 21, 10, 0);
     final smsHash = DedupeEngine.computeHash(
@@ -78,42 +81,68 @@ void main() {
     expect(smsInserted, isTrue);
 
     // Email arrives 2 minutes later without UPI ref -> must dedupe
-    final emailInserted = await dao.recordEmailTransaction(
+    final emailDup = await dao.recordEmailTransaction(
       bankName: 'HDFC Bank',
       type: 'debit',
       amountPaise: 25000,
       payee: 'Kailash',
       timestamp: ts.add(const Duration(minutes: 2)),
-      dedupeHash: 'email:msg-dup-1',
+      dedupeHash: 'email:scope:msg-dup-1',
       last4: '1234',
       upiVpa: 'kailash@okaxis',
     );
-    expect(emailInserted, isFalse);
+    expect(emailDup, EmailRecordOutcome.deduplicated);
 
-    // Distinct payee at same time -> must NOT dedupe
+    // Before tracking cutoff -> rejected without mutating balance
+    final beforeCutoff = await dao.recordEmailTransaction(
+      bankName: 'HDFC Bank',
+      type: 'debit',
+      amountPaise: 50000,
+      payee: 'Old Spend',
+      timestamp: ts.subtract(const Duration(days: 5)),
+      dedupeHash: 'email:scope:msg-old-1',
+      last4: '1234',
+      minTrackingAt: ts.subtract(const Duration(days: 1)),
+    );
+    expect(beforeCutoff, EmailRecordOutcome.beforeCutoff);
+
+    // Unmatched last4 -> sent to review, no new account created
+    final unmatched = await dao.recordEmailTransaction(
+      bankName: 'HDFC Bank',
+      type: 'debit',
+      amountPaise: 15000,
+      payee: 'Swiggy',
+      timestamp: ts.add(const Duration(minutes: 10)),
+      dedupeHash: 'email:scope:msg-unmatched',
+      last4: '9999',
+    );
+    expect(unmatched, EmailRecordOutcome.review);
+
+    // Distinct payee on matched account -> inserted
     final distinctInserted = await dao.recordEmailTransaction(
       bankName: 'HDFC Bank',
       type: 'debit',
       amountPaise: 25000,
       payee: 'Swiggy',
       timestamp: ts.add(const Duration(minutes: 2)),
-      dedupeHash: 'email:msg-distinct-1',
+      dedupeHash: 'email:scope:msg-distinct-1',
       last4: '1234',
       upiVpa: 'swiggy@okicici',
     );
-    expect(distinctInserted, isTrue);
+    expect(distinctInserted, EmailRecordOutcome.inserted);
 
     final accounts = await dao.watchAccounts().first;
+    expect(accounts.where((a) => !a.isCash), hasLength(1));
     final hdfc = accounts.firstWhere((a) => a.name == 'HDFC Bank');
     expect(hdfc.balancePaise, 50000); // 100000 - 25000 - 25000
   });
 
-  test('GmailSyncService.syncToLedger imports new email and updates last4 config',
+  test('GmailSyncService.syncToLedger imports new email, dedupes repeat, and updates config',
       () async {
     final ts = DateTime(2026, 12, 21, 15, 0);
     final encoded = base64Url.encode(
       utf8.encode(
-        'Rs. 150.00 debited from A/c **1234 to VPA tea@okaxis. UPI Ref 111222333444.',
+        'Rs. 150.00 debited from A/c **1234 to VPA tea@okaxis on 21-12-2026 at 15:00. UPI Ref 111222333444.',
       ),
     );
     final mockHttp = MockClient((req) async {
@@ -150,25 +179,28 @@ void main() {
     final service = GmailSyncService(
       authClient: _FakeAuth(),
       httpClient: mockHttp,
+      clock: () => DateTime.utc(2026, 12, 21, 16, 0),
     );
 
     final firstRun = await service.syncToLedger(
       dao: dao,
+      kanakkanUserId: 'uid-1',
       minTrackingAt: ts.subtract(const Duration(hours: 1)),
     );
     expect(firstRun.fetchedCount, 1);
     expect(firstRun.importedCount, 1);
     expect(firstRun.deduplicatedCount, 0);
+    expect(firstRun.isComplete, isTrue);
 
-    // Second run with same email -> deduplicated by UPI Ref hash
+    // Second run with same email -> deduplicated by normalized UPI Ref hash
     final secondRun = await service.syncToLedger(
       dao: dao,
+      kanakkanUserId: 'uid-1',
       minTrackingAt: ts.subtract(const Duration(hours: 1)),
     );
     expect(secondRun.importedCount, 0);
     expect(secondRun.deduplicatedCount, 1);
 
-    // Task 9: configure account details
     final accounts = await dao.watchAccounts().first;
     final hdfc = accounts.firstWhere((a) => a.name == 'HDFC Bank');
     await dao.updateAccountDetails(

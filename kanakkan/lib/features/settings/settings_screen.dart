@@ -880,21 +880,30 @@ class SettingsScreen extends ConsumerWidget {
                         final smsGranted = await ref
                             .read(smsBridgeProvider)
                             .checkPermissions();
-                        final gmail = await ref
-                            .read(gmailAuthClientProvider)
-                            .currentAccount();
+                        final authClient = ref.read(gmailAuthClientProvider);
+                        final gmail = await authClient.currentAccount();
                         String emailResult = 'Not connected';
-                        if (gmail != null) {
+                        if (gmail != null && !authClient.isConfigured) {
+                          emailResult = 'OAuth not configured in this build';
+                        } else if (gmail != null) {
                           try {
+                            final kanakkanUserId =
+                                sync.currentUser?.id ?? 'local_user';
                             final summary = await ref
                                 .read(gmailSyncServiceProvider)
                                 .syncToLedger(
                                   dao: ref.read(ledgerDaoProvider),
+                                  kanakkanUserId: kanakkanUserId,
+                                  gmailEmail: gmail.email,
                                   minTrackingAt: settings?.trackingStartAt,
                                   promptIfNecessary: true,
                                 );
+                            final statusNote = summary.isComplete &&
+                                    summary.failedCount == 0
+                                ? 'Complete'
+                                : 'Incomplete (${summary.failedCount} failed)';
                             emailResult =
-                                'Scanned ${summary.fetchedCount} • Imported ${summary.importedCount} • Deduped ${summary.deduplicatedCount}';
+                                '$statusNote • Fetched ${summary.fetchedCount} • Imported ${summary.importedCount} • Deduped ${summary.deduplicatedCount} • Review ${summary.reviewCount} • Ignored ${summary.ignoredCount}';
                           } catch (e) {
                             emailResult = 'Sync error: $e';
                           }

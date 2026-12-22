@@ -12,6 +12,9 @@ class _FakeGmailAuthClient implements GmailAuthClient {
   final Map<String, String>? headers;
 
   @override
+  bool get isConfigured => true;
+
+  @override
   Future<GmailAccountInfo> connect() async =>
       const GmailAccountInfo(email: 'user@gmail.com');
 
@@ -34,19 +37,20 @@ void main() {
   final now = DateTime(2026, 12, 21, 14, 30);
 
   group('BankEmailParser', () {
-    test('parses HDFC plain-text UPI debit email', () {
+    test('parses HDFC plain-text UPI debit email with explicit date', () {
       final res = parser.parse(
         messageId: 'msg-1',
         from: 'HDFC Bank InstaAlerts <alerts@hdfcbank.net>',
         subject: 'UPI txn alert',
         body:
-            'Dear Customer, Rs. 250.50 has been debited from account **1234 to VPA kailash@okaxis on 21-12-26. UPI Ref No 635512345678. Avl Bal INR 4,500.25',
+            'Dear Customer, Rs. 250.50 has been debited from account **1234 to VPA kailash@okaxis on 21-12-2026 at 10:15 AM. UPI Ref No 635512345678. Avl Bal INR 4,500.25',
         receivedAt: now,
       );
 
       expect(res.status, EmailParseStatus.parsed);
       final txn = res.transaction!;
       expect(txn.bankName, 'HDFC Bank');
+      expect(txn.senderDomain, 'hdfcbank.net');
       expect(txn.type, 'debit');
       expect(txn.amountPaise, 25050);
       expect(txn.last4, '1234');
@@ -58,7 +62,7 @@ void main() {
     test('strips HTML tags and parses Canara Bank credit email', () {
       const htmlBody = '''
         <html><head><style>body{font-family:Arial;}</style></head>
-        <body><div>Dear Customer,<br/>&#8377; 1,500.00 has been <b>credited</b> to your A/c XX5678 from Appa. Avl Bal Rs. 3,200.00</div></body>
+        <body><div>Dear Customer,<br/>&#8377; 1,500.00 has been <b>credited</b> to your A/c XX5678 from Appa on 21-Dec-2026. Avl Bal Rs. 3,200.00</div></body>
         </html>
       ''';
       final res = parser.parse(
@@ -76,6 +80,54 @@ void main() {
       expect(txn.amountPaise, 150000);
       expect(txn.last4, '5678');
       expect(txn.balancePaise, 320000);
+    });
+
+    test('routes spoofed domains, deceptive display names, failed auth, and missing date/last4 to review', () {
+      final deceptiveDisplay = parser.parse(
+        messageId: 'msg-spoof-1',
+        from: '"HDFC Bank Alerts" <scammer@gmail.com>',
+        subject: 'UPI txn alert',
+        body: 'Rs. 500.00 debited from A/c **1234 on 21-12-2026.',
+        receivedAt: now,
+      );
+      expect(deceptiveDisplay.status, EmailParseStatus.review);
+
+      final lookalikeDomain = parser.parse(
+        messageId: 'msg-spoof-2',
+        from: 'alerts@evil-hdfcbank.net',
+        subject: 'UPI txn alert',
+        body: 'Rs. 500.00 debited from A/c **1234 on 21-12-2026.',
+        receivedAt: now,
+      );
+      expect(lookalikeDomain.status, EmailParseStatus.review);
+
+      final failedAuth = parser.parse(
+        messageId: 'msg-auth-fail',
+        from: 'alerts@hdfcbank.net',
+        subject: 'UPI txn alert',
+        body: 'Rs. 500.00 debited from A/c **1234 on 21-12-2026.',
+        receivedAt: now,
+        authenticationResults: 'mx.google.com; spf=fail',
+      );
+      expect(failedAuth.status, EmailParseStatus.review);
+
+      final missingDate = parser.parse(
+        messageId: 'msg-nodate',
+        from: 'alerts@hdfcbank.net',
+        subject: 'UPI txn alert',
+        body: 'Rs. 500.00 debited from A/c **1234 to Kailash.',
+        receivedAt: now,
+      );
+      expect(missingDate.status, EmailParseStatus.review);
+
+      final missingLast4 = parser.parse(
+        messageId: 'msg-nolast4',
+        from: 'alerts@hdfcbank.net',
+        subject: 'UPI txn alert',
+        body: 'Rs. 500.00 debited from your account to Kailash on 21-12-2026.',
+        receivedAt: now,
+      );
+      expect(missingLast4.status, EmailParseStatus.review);
     });
 
     test('ignores OTP, promotional statements, and failed alerts', () {
@@ -101,26 +153,30 @@ void main() {
         messageId: 'msg-fail',
         from: 'alerts@hdfcbank.net',
         subject: 'Transaction Declined',
-        body: 'Your payment of Rs. 400.00 at Swiggy failed.',
+        body: 'Your payment of Rs. 400.00 at Swiggy was declined.',
         receivedAt: now,
       );
       expect(failed.status, EmailParseStatus.ignored);
     });
   });
 
-  group('GmailSyncService', () {
-    test('builds search query with epoch timestamp', () {
+  group('GmailSyncService fetch', () {
+    test('builds narrowed search query with bank domains and epoch timestamp', () {
       final q = GmailSyncService.buildBankAlertQuery(
         since: DateTime.utc(2026, 12, 20, 0, 0, 0),
+        until: DateTime.utc(2026, 12, 21, 0, 0, 0),
       );
+      expect(q, contains('from:('));
+      expect(q, contains('hdfcbank.net'));
       expect(q, contains('after:'));
+      expect(q, contains('before:'));
       expect(q, contains('-category:promotions'));
     });
 
-    test('fetches, base64-decodes, and parses Gmail bank alerts', () async {
+    test('fetches and base64-decodes Gmail bank alerts', () async {
       final encodedBody = base64Url.encode(
         utf8.encode(
-          'Rs. 120.00 debited from A/c XX4321 at Chai Point. UPI Ref 987654321012.',
+          'Rs. 120.00 debited from A/c XX4321 at Chai Point on 21-12-2026. UPI Ref 987654321012.',
         ),
       );
 
@@ -162,13 +218,10 @@ void main() {
         httpClient: mockHttp,
       );
 
-      final txns = await service.fetchAndParseBankAlerts();
-      expect(txns, hasLength(1));
-      expect(txns.first.messageId, 'gmail-1');
-      expect(txns.first.bankName, 'Axis Bank');
-      expect(txns.first.amountPaise, 12000);
-      expect(txns.first.last4, '4321');
-      expect(txns.first.upiRef, '987654321012');
+      final raw = await service.fetchBankAlertEmails();
+      expect(raw, hasLength(1));
+      expect(raw.first.id, 'gmail-1');
+      expect(raw.first.from, 'alerts@axisbank.com');
     });
   });
 }

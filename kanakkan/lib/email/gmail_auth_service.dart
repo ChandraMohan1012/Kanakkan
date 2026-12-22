@@ -15,6 +15,7 @@ class GmailAccountInfo {
 }
 
 abstract class GmailAuthClient {
+  bool get isConfigured;
   Future<GmailAccountInfo?> currentAccount();
   Future<GmailAccountInfo> connect();
   Future<void> disconnect();
@@ -27,7 +28,10 @@ class GoogleSignInGmailAuthClient implements GmailAuthClient {
   GoogleSignInGmailAuthClient({
     FlutterSecureStorage? secureStorage,
     this.serverClientId,
-  }) : _storage = secureStorage ?? const FlutterSecureStorage();
+  }) : _storage = secureStorage ??
+            const FlutterSecureStorage(
+              aOptions: AndroidOptions(resetOnError: false),
+            );
 
   static const _emailStorageKey = 'kanakkan_gmail_connected_email';
 
@@ -37,40 +41,74 @@ class GoogleSignInGmailAuthClient implements GmailAuthClient {
   bool _initialized = false;
   GoogleSignInAccount? _account;
 
+  @override
+  bool get isConfigured => (serverClientId ?? '').trim().isNotEmpty;
+
+  void _requireConfigured() {
+    if (!isConfigured) {
+      throw StateError(
+        'Google OAuth is not configured. Rebuild with --dart-define=GOOGLE_WEB_CLIENT_ID=<web-client-id>.',
+      );
+    }
+  }
+
   Future<void> _ensureInitialized() async {
     if (_initialized) return;
-    await GoogleSignIn.instance.initialize(serverClientId: serverClientId);
+    _requireConfigured();
+    await GoogleSignIn.instance.initialize(
+      serverClientId: serverClientId!.trim(),
+    );
     _initialized = true;
+  }
+
+  Future<String?> _safeReadEmail() async {
+    try {
+      final raw = await _storage.read(key: _emailStorageKey);
+      final trimmed = raw?.trim().toLowerCase();
+      return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _safeWriteEmail(String email) async {
+    try {
+      await _storage.write(
+        key: _emailStorageKey,
+        value: email.trim().toLowerCase(),
+      );
+    } catch (_) {}
   }
 
   @override
   Future<GmailAccountInfo?> currentAccount() async {
     if (_account != null) {
       return GmailAccountInfo(
-        email: _account!.email,
+        email: _account!.email.trim().toLowerCase(),
         displayName: _account!.displayName,
       );
     }
-    final savedEmail = await _storage.read(key: _emailStorageKey);
-    if (savedEmail == null || savedEmail.trim().isEmpty) {
-      return null;
-    }
-    await _ensureInitialized();
-    final attempt = GoogleSignIn.instance.attemptLightweightAuthentication();
-    if (attempt != null) {
-      try {
-        _account = await attempt;
-      } catch (_) {
-        _account = null;
+    final savedEmail = await _safeReadEmail();
+    if (savedEmail == null) return null;
+
+    if (isConfigured) {
+      await _ensureInitialized();
+      final attempt = GoogleSignIn.instance.attemptLightweightAuthentication();
+      if (attempt != null) {
+        try {
+          _account = await attempt;
+        } catch (_) {
+          _account = null;
+        }
+      }
+      if (_account != null) {
+        return GmailAccountInfo(
+          email: _account!.email.trim().toLowerCase(),
+          displayName: _account!.displayName,
+        );
       }
     }
-    if (_account != null) {
-      return GmailAccountInfo(
-        email: _account!.email,
-        displayName: _account!.displayName,
-      );
-    }
-    return GmailAccountInfo(email: savedEmail.trim());
+    return GmailAccountInfo(email: savedEmail);
   }
 
   @override
@@ -83,27 +121,35 @@ class GoogleSignInGmailAuthClient implements GmailAuthClient {
       const [gmailReadonlyScope],
     );
     _account = account;
-    await _storage.write(key: _emailStorageKey, value: account.email);
+    final normalizedEmail = account.email.trim().toLowerCase();
+    await _safeWriteEmail(normalizedEmail);
     return GmailAccountInfo(
-      email: account.email,
+      email: normalizedEmail,
       displayName: account.displayName,
     );
   }
 
   @override
   Future<void> disconnect() async {
-    await _ensureInitialized();
     _account = null;
-    await _storage.delete(key: _emailStorageKey);
     try {
-      await GoogleSignIn.instance.signOut();
+      await _storage.delete(key: _emailStorageKey);
     } catch (_) {}
+    if (_initialized) {
+      try {
+        await GoogleSignIn.instance.signOut();
+      } catch (_) {}
+    }
   }
 
   @override
   Future<Map<String, String>?> getAuthorizationHeaders({
     bool promptIfNecessary = false,
   }) async {
+    if (!isConfigured) {
+      if (promptIfNecessary) _requireConfigured();
+      return null;
+    }
     await _ensureInitialized();
     if (_account == null) {
       final attempt = GoogleSignIn.instance.attemptLightweightAuthentication();
