@@ -197,7 +197,7 @@ class SmsBridgeService {
         ) {
           if (event is Map) {
             final msg = RawSmsMessage.fromMap(event);
-            _enqueue(() => processIncomingSms(msg, minTimestamp: minTimestamp));
+            _enqueue(() => processIncomingSms(msg));
           }
         }, onError: (_) {});
       } on MissingPluginException {
@@ -247,7 +247,7 @@ class SmsBridgeService {
           if (minTimestamp != null && msg.timestamp.isBefore(minTimestamp)) {
             continue;
           }
-          final inserted = await _enqueue(() => processIncomingSms(msg));
+          final inserted = await _enqueue(() => processIncomingSms(msg, minTimestamp: minTimestamp));
           if (inserted) imported++;
         }
       }
@@ -319,6 +319,14 @@ class SmsBridgeService {
       payee: txn.payee,
       timestamp: txn.timestamp,
       receivedAt: sms.timestamp,
+      legacyHash: DedupeEngine.computeHash(
+        type: txn.type,
+        amountPaise: txn.amountPaise,
+        last4: txn.last4 ?? '0000',
+        timestamp: sms.timestamp,
+        payee: txn.payee,
+        upiRef: txn.upiRef,
+      ),
       rawSms: sms.body,
       dedupeHash: hash,
       last4: txn.last4,

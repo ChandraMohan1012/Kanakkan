@@ -379,7 +379,7 @@ class LedgerDao {
 
   String _captureNote(String? label, int? balance, DateTime? receivedAt, DateTime recorded) =>
       [
-        if (label != null) label,
+        ?label,
         if (balance != null) '[bank-balance:$balance]',
         if (receivedAt != null) '[received:${receivedAt.toUtc().toIso8601String()}]',
         '[recorded:${recorded.toUtc().toIso8601String()}]',
@@ -907,7 +907,9 @@ class LedgerDao {
       );
 
       if (!reverseBalance || (txn.note ?? '').startsWith('[balance-included]') ||
-          await _covered(txn.accountId, txn.timestamp)) return;
+          await _covered(txn.accountId, txn.timestamp)) {
+        return;
+      }
 
       final account = await (db.select(
         db.accounts,
@@ -1147,6 +1149,12 @@ class LedgerDao {
     required String body,
     required DateTime receivedAt,
   }) async {
+    final duplicate = await (db.select(db.unreadableSms)
+          ..where((r) => r.sender.equals(sender) &
+              r.receivedAt.equals(receivedAt) & r.body.equals(body))
+          ..limit(1))
+        .getSingleOrNull();
+    if (duplicate != null) return;
     await db
         .into(db.unreadableSms)
         .insert(
@@ -1422,6 +1430,7 @@ class LedgerDao {
     String? last4,
     String? upiVpa,
     DateTime? receivedAt,
+    String? legacyHash,
     int? reportedBalancePaise,
     bool isAtmWithdrawal = false,
   }) {
@@ -1436,6 +1445,7 @@ class LedgerDao {
       last4: last4,
       upiVpa: upiVpa,
       receivedAt: receivedAt,
+      legacyHash: legacyHash,
       reportedBalancePaise: reportedBalancePaise,
       isAtmWithdrawal: isAtmWithdrawal,
       crossSourceWindow: const Duration(minutes: 3),
@@ -1639,7 +1649,7 @@ class LedgerDao {
               categoryId: Value(matchedRule?.categoryId),
               bucket: Value(resolved.bucket),
               source: 'sms',
-              note: Value(_captureNote('Gmail alert ($bankName)', reportedBalancePaise, receivedAt, now)),
+              note: Value(_captureNote('Gmail alert ($bankName)', newerTxn == null && !covered ? reportedBalancePaise : null, receivedAt, now)),
               upiVpa: Value(upiVpa),
               dedupeHash: Value(dedupeHash),
               timestamp: timestamp,
@@ -1811,6 +1821,7 @@ class LedgerDao {
     String? last4,
     String? upiVpa,
     DateTime? receivedAt,
+    String? legacyHash,
     int? reportedBalancePaise,
     bool isAtmWithdrawal = false,
   }) async {
@@ -1825,6 +1836,25 @@ class LedgerDao {
       final matchedAccount = await _matchBankAccount(bankName, last4);
       if (matchedAccount == null) return false;
       final accountId = matchedAccount.id;
+      // Earlier versions keyed SMS by delivery time. A rescan must not
+      // post the same message again after switching to bank timestamps.
+      if (legacyHash != null && legacyHash != dedupeHash) {
+        final old = await (db.select(db.transactions)
+              ..where((t) => t.dedupeHash.equals(legacyHash))
+              ..limit(1))
+            .getSingleOrNull();
+        if (old != null) return false;
+      }
+      if (receivedAt != null) {
+        final synced = await (db.select(db.transactions)
+              ..where((t) => t.accountId.equals(accountId) &
+                  t.source.equals('sms') & t.amountPaise.equals(amountPaise) &
+                  t.type.equals(type) & t.payee.equals(payee) &
+                  (t.timestamp.equals(timestamp) | t.timestamp.equals(receivedAt)))
+              ..limit(1))
+            .getSingleOrNull();
+        if (synced != null) return false;
+      }
 
       if (await _matchesTransfer(accountId, type, amountPaise, timestamp)) {
         await _queueMatch(hash: dedupeHash, source: 'sms', type: type,
@@ -1983,7 +2013,7 @@ class LedgerDao {
               categoryId: Value(categoryId),
               bucket: Value(bucket),
               source: 'sms',
-              note: Value(_captureNote(note, reportedBalancePaise, receivedAt, now)),
+              note: Value(_captureNote(note, newerTxn == null && !covered ? reportedBalancePaise : null, receivedAt, now)),
               upiVpa: Value(upiVpa),
               rawSms: Value(rawSms),
               dedupeHash: Value(dedupeHash),

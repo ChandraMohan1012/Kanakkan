@@ -38,11 +38,13 @@ abstract final class BankTime {
     final isoMatch = _isoTimestampRegex.firstMatch(text);
     if (isoMatch != null) {
       final raw = isoMatch.group(0)!;
-      final parsed = DateTime.tryParse(isoMatch.group(7) == null ? '${raw}+05:30' : raw);
+      final parsed = DateTime.tryParse(isoMatch.group(7) == null ? '$raw+05:30' : raw);
       final calendar = DateTime.tryParse(raw.substring(0, 10));
       if (calendar == null || calendar.day != int.parse(isoMatch.group(3)!) ||
           int.parse(isoMatch.group(4)!) > 23 || int.parse(isoMatch.group(5)!) > 59 ||
-          int.parse(isoMatch.group(6) ?? '0') > 59) return null;
+          int.parse(isoMatch.group(6) ?? '0') > 59) {
+        return null;
+      }
       return parsed?.toLocal();
     }
 
