@@ -223,6 +223,72 @@ class GmailSyncService {
     throw Exception('Gmail request failed after retries.');
   }
 
+  // Only successful parts are returned. A partial page must never move
+  // the mailbox watermark. Retrying a batch is safe: all inner calls are GET.
+  Future<List<RawGmailMessage>> _fetchGroup(
+    List<String> ids, Map<String, String> headers,
+  ) async {
+    final messages = <RawGmailMessage>[];
+    var pending = ids;
+    for (var attempt = 0; attempt < 3 && pending.isNotEmpty; attempt++) {
+      if (attempt != 0) await _delayFn(Duration(milliseconds: 250 * (1 << (attempt - 1))));
+      try {
+        if (pending.length == 1) {
+          final id = pending.single;
+          final uri = Uri.parse('$_baseUrl/messages/${Uri.encodeComponent(id)}?format=full');
+          final res = await _getWithRetry(uri, headers, maxAttempts: 3 - attempt);
+          if (res.statusCode == 200) {
+            messages.add(_decodeMessage(id, jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>));
+          }
+          break;
+        }
+        const boundary = 'kanakkan_mail_read';
+        final body = StringBuffer();
+        for (final id in pending) {
+          body.write('--$boundary\r\nContent-Type: application/http\r\n\r\n'
+              'GET /gmail/v1/users/me/messages/${Uri.encodeComponent(id)}?format=full HTTP/1.1\r\n\r\n');
+        }
+        body.write('--$boundary--\r\n');
+        final response = await _http.post(
+          Uri.https('gmail.googleapis.com', '/batch/gmail/v1'),
+          headers: {...headers, 'Content-Type': 'multipart/mixed; boundary=$boundary'},
+          body: body.toString(),
+        );
+        if (response.statusCode == 401 || response.statusCode == 403) {
+          throw const GmailAuthException('Reconnect Gmail.');
+        }
+        if (response.statusCode == 429 || response.statusCode >= 500) continue;
+        if (response.statusCode != 200) break;
+        final marker = RegExp(r'boundary="?([^";\s]+)', caseSensitive: false)
+            .firstMatch(response.headers['content-type'] ?? '')?.group(1);
+        if (marker == null) break;
+        final parts = utf8.decode(response.bodyBytes).replaceAll('\r\n', '\n')
+            .split('--$marker').skip(1).take(pending.length).toList();
+        final retry = <String>[];
+        for (var i = 0; i < parts.length; i++) {
+          final part = parts[i];
+          final status = RegExp(r'HTTP/\S+ (\d{3})').firstMatch(part);
+          if (status == null) continue;
+          final code = int.parse(status.group(1)!);
+          if (code == 401 || code == 403) throw const GmailAuthException('Reconnect Gmail.');
+          if (code == 429 || code >= 500) retry.add(pending[i]);
+          final start = part.indexOf('\n\n', status.end);
+          if (code != 200 || start < 0) continue;
+          final data = jsonDecode(part.substring(start).trim()) as Map<String, dynamic>;
+          if (data['id'] == pending[i]) messages.add(_decodeMessage(pending[i], data));
+        }
+        pending = retry;
+      } on GmailAuthException {
+        rethrow;
+      } catch (_) {
+        break;
+      }
+    }
+    final order = {for (var i = 0; i < ids.length; i++) ids[i]: i};
+    messages.sort((a, b) => order[a.id]!.compareTo(order[b.id]!));
+    return messages;
+  }
+
   Future<GmailFetchPageResult> fetchBankAlertEmailsPaged({
     DateTime? since,
     DateTime? until,
@@ -271,26 +337,17 @@ class GmailSyncService {
       final messageRefs =
           (listJson['messages'] as List<dynamic>?) ?? const <dynamic>[];
 
-      for (final item in messageRefs) {
-        final id = (item as Map<String, dynamic>)['id'] as String?;
-        if (id == null || id.isEmpty) continue;
-
-        final msgUri = Uri.parse('$_baseUrl/messages/$id?format=full');
-        try {
-          final msgRes = await _getWithRetry(msgUri, headers);
-          if (msgRes.statusCode != 200) {
-            failedCount++;
-            isComplete = false;
-            continue;
-          }
-          final msgJson = jsonDecode(msgRes.body) as Map<String, dynamic>;
-          results.add(_decodeMessage(id, msgJson));
-        } on GmailAuthException {
-          rethrow;
-        } catch (_) {
-          failedCount++;
-          isComplete = false;
-        }
+      final ids = messageRefs
+          .map((item) => (item as Map<String, dynamic>)['id'] as String?)
+          .whereType<String>()
+          .where((id) => id.isNotEmpty)
+          .toSet().toList();
+      for (var offset = 0; offset < ids.length; offset += 25) {
+        final group = ids.skip(offset).take(25).toList();
+        final messages = await _fetchGroup(group, headers);
+        results.addAll(messages);
+        failedCount += group.length - messages.length;
+        if (messages.length != group.length) isComplete = false;
       }
 
       pageToken = listJson['nextPageToken'] as String?;

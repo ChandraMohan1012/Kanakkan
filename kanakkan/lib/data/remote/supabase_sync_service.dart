@@ -563,13 +563,13 @@ class SupabaseSyncService {
         .select()
         .eq('user_id', userId)
         .maybeSingle();
-    final remoteAccRows = await rows('accounts');
-    final remoteCycleRows = await rows('salary_cycles');
-    final remoteRuleRows = await rows('payee_rules');
-    final remoteTxnRows = await rows('transactions');
-    final remoteBillRows = await rows('recurring_bills');
-    final remoteLoanRows = await rows('friend_loans');
-    final remoteCatRows = await rows('categories');
+    // Share the same revision window. Keep page order within each table.
+    final [remoteAccRows, remoteCycleRows, remoteRuleRows, remoteTxnRows,
+        remoteBillRows, remoteLoanRows, remoteCatRows] = await Future.wait([
+      for (final table in ['accounts', 'salary_cycles', 'payee_rules',
+          'transactions', 'recurring_bills', 'friend_loans', 'categories'])
+        rows(table),
+    ]);
 
     if (currentUser?.id != userId) {
       throw StateError('Session changed during sync.');

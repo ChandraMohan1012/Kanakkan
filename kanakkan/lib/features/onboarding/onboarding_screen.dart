@@ -114,7 +114,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       if (sync.currentUser != null) {
         await sync.syncNow();
       }
-      final settings = await ref.read(ledgerDaoProvider).watchSettings().first;
+      final settings = await ref.read(userSettingsProvider.future);
       if (!mounted) return;
       if (!(settings?.onboardingCompleted ?? false)) {
         setState(() {

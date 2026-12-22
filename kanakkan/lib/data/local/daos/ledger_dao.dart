@@ -55,28 +55,21 @@ class LedgerDao {
       if (!sameSession()) throw StateError('Session changed');
       await db.delete(db.personAliases).go();
       await db.delete(db.people).go();
-      final seen = <String>{};
+      final people = <String, PeopleCompanion>{};
+      final aliases = <PersonAliasesCompanion>[];
       for (final r in rows) {
         final pid = r['pid'] as String;
-        if (seen.add(pid)) {
-          await db
-              .into(db.people)
-              .insert(
-                PeopleCompanion.insert(
-                  id: pid,
-                  displayName: r['label'] as String,
-                ),
-              );
-        }
-        await db
-            .into(db.personAliases)
-            .insert(
-              PersonAliasesCompanion.insert(
-                aliasKey: r['key'] as String,
-                personId: pid,
-              ),
-            );
+        people.putIfAbsent(pid, () => PeopleCompanion.insert(
+          id: pid, displayName: r['label'] as String,
+        ));
+        aliases.add(PersonAliasesCompanion.insert(
+          aliasKey: r['key'] as String, personId: pid,
+        ));
       }
+      await db.batch((b) {
+        b.insertAll(db.people, people.values.toList());
+        b.insertAll(db.personAliases, aliases);
+      });
       if (!sameSession()) throw StateError('Session changed');
     });
   }
@@ -204,26 +197,20 @@ class LedgerDao {
             ),
           );
 
-      for (final bank in banks) {
-        final trimmedLast4 = bank.last4?.trim();
-        await db
-            .into(db.accounts)
-            .insert(
-              AccountsCompanion.insert(
-                id: _uuid.v4(),
-                name: bank.name.trim(),
-                last4: Value(
-                  trimmedLast4 != null && trimmedLast4.isNotEmpty
-                      ? trimmedLast4
-                      : null,
-                ),
-                balancePaise: Value(bank.balancePaise),
-                isCash: const Value(false),
-                isActive: const Value(true),
-                updatedAt: Value(now),
-              ),
-            );
-      }
+      await db.batch((b) {
+        b.insertAll(db.accounts, [
+          for (final bank in banks)
+            AccountsCompanion.insert(
+              id: _uuid.v4(),
+              name: bank.name.trim(),
+              last4: Value((bank.last4?.trim().isEmpty ?? true) ? null : bank.last4!.trim()),
+              balancePaise: Value(bank.balancePaise),
+              isCash: const Value(false),
+              isActive: const Value(true),
+              updatedAt: Value(now),
+            ),
+        ]);
+      });
     });
   }
 
@@ -1039,22 +1026,19 @@ class LedgerDao {
 
       int totalOffsetPaise = cashAmountPaise > 0 ? cashAmountPaise : 0;
 
-      for (final creditId in creditTxnIds) {
-        final credit = await (db.select(
-          db.transactions,
-        )..where((t) => t.id.equals(creditId))).getSingleOrNull();
-        if (credit == null || credit.isDeleted) continue;
-        totalOffsetPaise += credit.amountPaise;
-
-        await (db.update(
-          db.transactions,
-        )..where((t) => t.id.equals(credit.id))).write(
-          TransactionsCompanion(
-            isDeleted: const Value(true),
-            updatedAt: Value(now),
-            isSynced: const Value(false),
-          ),
-        );
+      for (final ids in _chunks(creditTxnIds)) {
+        final credits = await (db.select(db.transactions)..where((t) =>
+            t.id.isIn(ids) & t.type.equals('credit') & t.isDeleted.equals(false))).get();
+        final offsets = credits.where((t) => !isOwnMove(t)).toList();
+        if (offsets.isEmpty) continue;
+        totalOffsetPaise += offsets.fold<int>(0, (sum, t) => sum + t.amountPaise);
+        await (db.update(db.transactions)
+              ..where((t) => t.id.isIn(offsets.map((c) => c.id))))
+            .write(TransactionsCompanion(
+              isDeleted: const Value(true),
+              updatedAt: Value(now),
+              isSynced: const Value(false),
+            ));
       }
 
       if (cashAmountPaise > 0 && cashAccountId != null) {
@@ -2419,6 +2403,14 @@ class LedgerDao {
     });
   }
 
+  // Bound variables well below the SQLite limit, including on older devices.
+  static Iterable<List<String>> _chunks(Iterable<String> keys) sync* {
+    final ids = keys.toSet().toList();
+    for (var start = 0; start < ids.length; start += 400) {
+      yield ids.sublist(start, start + 400 > ids.length ? ids.length : start + 400);
+    }
+  }
+
   Future<int> mergeRemoteData({
     UserSettingsCompanion? remoteUserSetting,
     required List<AccountsCompanion> remoteAccounts,
@@ -2459,106 +2451,190 @@ class LedgerDao {
           applied++;
         }
       }
-      for (final acc in remoteAccounts) {
-        final existing = await (db.select(
-          db.accounts,
-        )..where((t) => t.id.equals(acc.id.value))).getSingleOrNull();
-        if (existing == null ||
-            (acc.updatedAt.value.isAfter(existing.updatedAt) ||
-                (existing.isSynced &&
-                    acc.updatedAt.value.isAtSameMomentAs(existing.updatedAt) &&
-                    existing.copyWithCompanion(acc) != existing))) {
-          await db.into(db.accounts).insertOnConflictUpdate(acc);
-          applied++;
+      if (remoteAccounts.isNotEmpty) {
+        final byId = <String, Account>{};
+        for (final ids in _chunks(remoteAccounts.map((r) => r.id.value))) {
+          final local = await (db.select(db.accounts)
+                ..where((t) => t.id.isIn(ids))).get();
+          for (final row in local) {
+            byId[row.id] = row;
+          }
+        }
+        final writes = <AccountsCompanion>[];
+        for (final acc in remoteAccounts) {
+          final existing = byId[acc.id.value];
+          if (existing == null ||
+              (acc.updatedAt.value.isAfter(existing.updatedAt) ||
+                  (existing.isSynced &&
+                      acc.updatedAt.value.isAtSameMomentAs(existing.updatedAt) &&
+                      existing.copyWithCompanion(acc) != existing))) {
+            writes.add(acc);
+            applied++;
+          }
+        }
+        if (writes.isNotEmpty) {
+          await db.batch((b) => b.insertAllOnConflictUpdate(db.accounts, writes));
         }
       }
-      for (final cycle in remoteCycles) {
-        final existing = await (db.select(
-          db.salaryCycles,
-        )..where((t) => t.id.equals(cycle.id.value))).getSingleOrNull();
-        if (existing == null ||
-            (cycle.updatedAt.value.isAfter(existing.updatedAt) ||
-                (existing.isSynced &&
-                    cycle.updatedAt.value.isAtSameMomentAs(
-                      existing.updatedAt,
-                    ) &&
-                    existing.copyWithCompanion(cycle) != existing))) {
-          await db.into(db.salaryCycles).insertOnConflictUpdate(cycle);
-          applied++;
+      if (remoteCycles.isNotEmpty) {
+        final byId = <String, SalaryCycle>{};
+        for (final ids in _chunks(remoteCycles.map((r) => r.id.value))) {
+          final local = await (db.select(db.salaryCycles)
+                ..where((t) => t.id.isIn(ids))).get();
+          for (final row in local) {
+            byId[row.id] = row;
+          }
+        }
+        final writes = <SalaryCyclesCompanion>[];
+        for (final cycle in remoteCycles) {
+          final existing = byId[cycle.id.value];
+          if (existing == null ||
+              (cycle.updatedAt.value.isAfter(existing.updatedAt) ||
+                  (existing.isSynced &&
+                      cycle.updatedAt.value.isAtSameMomentAs(
+                        existing.updatedAt,
+                      ) &&
+                      existing.copyWithCompanion(cycle) != existing))) {
+            writes.add(cycle);
+            applied++;
+          }
+        }
+        if (writes.isNotEmpty) {
+          await db.batch((b) => b.insertAllOnConflictUpdate(db.salaryCycles, writes));
         }
       }
-      for (final cat in remoteCategories) {
-        final existing = await (db.select(
-          db.categories,
-        )..where((t) => t.id.equals(cat.id.value))).getSingleOrNull();
-        if (existing == null ||
-            (cat.updatedAt.value.isAfter(existing.updatedAt) ||
-                (existing.isSynced &&
-                    cat.updatedAt.value.isAtSameMomentAs(existing.updatedAt) &&
-                    existing.copyWithCompanion(cat) != existing))) {
-          await db.into(db.categories).insertOnConflictUpdate(cat);
-          applied++;
+      if (remoteCategories.isNotEmpty) {
+        final byId = <String, Category>{};
+        for (final ids in _chunks(remoteCategories.map((r) => r.id.value))) {
+          final local = await (db.select(db.categories)
+                ..where((t) => t.id.isIn(ids))).get();
+          for (final row in local) {
+            byId[row.id] = row;
+          }
+        }
+        final writes = <CategoriesCompanion>[];
+        for (final cat in remoteCategories) {
+          final existing = byId[cat.id.value];
+          if (existing == null ||
+              (cat.updatedAt.value.isAfter(existing.updatedAt) ||
+                  (existing.isSynced &&
+                      cat.updatedAt.value.isAtSameMomentAs(existing.updatedAt) &&
+                      existing.copyWithCompanion(cat) != existing))) {
+            writes.add(cat);
+            applied++;
+          }
+        }
+        if (writes.isNotEmpty) {
+          await db.batch((b) => b.insertAllOnConflictUpdate(db.categories, writes));
         }
       }
-      for (final rule in remoteRules) {
-        final existing = await (db.select(
-          db.payeeRules,
-        )..where((t) => t.id.equals(rule.id.value))).getSingleOrNull();
-        if (existing == null ||
-            (rule.updatedAt.value.isAfter(existing.updatedAt) ||
-                (existing.isSynced &&
-                    rule.updatedAt.value.isAtSameMomentAs(existing.updatedAt) &&
-                    existing.copyWithCompanion(rule) != existing))) {
-          await db.into(db.payeeRules).insertOnConflictUpdate(rule);
-          applied++;
+      if (remoteRules.isNotEmpty) {
+        final byId = <String, PayeeRule>{};
+        for (final ids in _chunks(remoteRules.map((r) => r.id.value))) {
+          final local = await (db.select(db.payeeRules)
+                ..where((t) => t.id.isIn(ids))).get();
+          for (final row in local) {
+            byId[row.id] = row;
+          }
+        }
+        final writes = <PayeeRulesCompanion>[];
+        for (final rule in remoteRules) {
+          final existing = byId[rule.id.value];
+          if (existing == null ||
+              (rule.updatedAt.value.isAfter(existing.updatedAt) ||
+                  (existing.isSynced &&
+                      rule.updatedAt.value.isAtSameMomentAs(existing.updatedAt) &&
+                      existing.copyWithCompanion(rule) != existing))) {
+            writes.add(rule);
+            applied++;
+          }
+        }
+        if (writes.isNotEmpty) {
+          await db.batch((b) => b.insertAllOnConflictUpdate(db.payeeRules, writes));
         }
       }
-      for (final txn in remoteTxns) {
-        final existing = await (db.select(
-          db.transactions,
-        )..where((t) => t.id.equals(txn.id.value))).getSingleOrNull();
-        if (existing != null &&
-            !existing.isSynced &&
-            !txn.updatedAt.value.isBefore(existing.updatedAt) &&
-            existing.copyWithCompanion(txn).copyWith(isSynced: false) !=
-                existing) {
-          throw StateError(
-            'Conflicting local and remote transaction. Review both.',
-          );
+      if (remoteTxns.isNotEmpty) {
+        final byId = <String, Transaction>{};
+        for (final ids in _chunks(remoteTxns.map((r) => r.id.value))) {
+          final local = await (db.select(db.transactions)
+                ..where((t) => t.id.isIn(ids))).get();
+          for (final row in local) {
+            byId[row.id] = row;
+          }
         }
-        if (existing == null ||
-            (txn.updatedAt.value.isAfter(existing.updatedAt) ||
-                (existing.isSynced &&
-                    txn.updatedAt.value.isAtSameMomentAs(existing.updatedAt) &&
-                    existing.copyWithCompanion(txn) != existing))) {
-          await db.into(db.transactions).insertOnConflictUpdate(txn);
-          applied++;
+        final writes = <TransactionsCompanion>[];
+        for (final txn in remoteTxns) {
+          final existing = byId[txn.id.value];
+          if (existing != null &&
+              !existing.isSynced &&
+              !txn.updatedAt.value.isBefore(existing.updatedAt) &&
+              existing.copyWithCompanion(txn).copyWith(isSynced: false) !=
+                  existing) {
+            throw StateError(
+              'Conflicting local and remote transaction. Review both.',
+            );
+          }
+          if (existing == null ||
+              (txn.updatedAt.value.isAfter(existing.updatedAt) ||
+                  (existing.isSynced &&
+                      txn.updatedAt.value.isAtSameMomentAs(existing.updatedAt) &&
+                      existing.copyWithCompanion(txn) != existing))) {
+            writes.add(txn);
+            applied++;
+          }
+        }
+        if (writes.isNotEmpty) {
+          await db.batch((b) => b.insertAllOnConflictUpdate(db.transactions, writes));
         }
       }
-      for (final bill in remoteBills) {
-        final existing = await (db.select(
-          db.recurringBills,
-        )..where((t) => t.id.equals(bill.id.value))).getSingleOrNull();
-        if (existing == null ||
-            (bill.updatedAt.value.isAfter(existing.updatedAt) ||
-                (existing.isSynced &&
-                    bill.updatedAt.value.isAtSameMomentAs(existing.updatedAt) &&
-                    existing.copyWithCompanion(bill) != existing))) {
-          await db.into(db.recurringBills).insertOnConflictUpdate(bill);
-          applied++;
+      if (remoteBills.isNotEmpty) {
+        final byId = <String, RecurringBill>{};
+        for (final ids in _chunks(remoteBills.map((r) => r.id.value))) {
+          final local = await (db.select(db.recurringBills)
+                ..where((t) => t.id.isIn(ids))).get();
+          for (final row in local) {
+            byId[row.id] = row;
+          }
+        }
+        final writes = <RecurringBillsCompanion>[];
+        for (final bill in remoteBills) {
+          final existing = byId[bill.id.value];
+          if (existing == null ||
+              (bill.updatedAt.value.isAfter(existing.updatedAt) ||
+                  (existing.isSynced &&
+                      bill.updatedAt.value.isAtSameMomentAs(existing.updatedAt) &&
+                      existing.copyWithCompanion(bill) != existing))) {
+            writes.add(bill);
+            applied++;
+          }
+        }
+        if (writes.isNotEmpty) {
+          await db.batch((b) => b.insertAllOnConflictUpdate(db.recurringBills, writes));
         }
       }
-      for (final loan in remoteFriendLoans) {
-        final existing = await (db.select(
-          db.friendLoans,
-        )..where((t) => t.id.equals(loan.id.value))).getSingleOrNull();
-        if (existing == null ||
-            (loan.updatedAt.value.isAfter(existing.updatedAt) ||
-                (existing.isSynced &&
-                    loan.updatedAt.value.isAtSameMomentAs(existing.updatedAt) &&
-                    existing.copyWithCompanion(loan) != existing))) {
-          await db.into(db.friendLoans).insertOnConflictUpdate(loan);
-          applied++;
+      if (remoteFriendLoans.isNotEmpty) {
+        final byId = <String, FriendLoan>{};
+        for (final ids in _chunks(remoteFriendLoans.map((r) => r.id.value))) {
+          final local = await (db.select(db.friendLoans)
+                ..where((t) => t.id.isIn(ids))).get();
+          for (final row in local) {
+            byId[row.id] = row;
+          }
+        }
+        final writes = <FriendLoansCompanion>[];
+        for (final loan in remoteFriendLoans) {
+          final existing = byId[loan.id.value];
+          if (existing == null ||
+              (loan.updatedAt.value.isAfter(existing.updatedAt) ||
+                  (existing.isSynced &&
+                      loan.updatedAt.value.isAtSameMomentAs(existing.updatedAt) &&
+                      existing.copyWithCompanion(loan) != existing))) {
+            writes.add(loan);
+            applied++;
+          }
+        }
+        if (writes.isNotEmpty) {
+          await db.batch((b) => b.insertAllOnConflictUpdate(db.friendLoans, writes));
         }
       }
     });

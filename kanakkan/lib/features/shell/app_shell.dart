@@ -83,7 +83,7 @@ class _AppShellState extends ConsumerState<AppShell>
       );
       if (!allowed || !mounted) return;
       final dao = ref.read(ledgerDaoProvider);
-      final settings = await dao.watchSettings().first;
+      final settings = await ref.read(userSettingsProvider.future);
       await syncService.syncToLedger(
         dao: dao,
         kanakkanUserId: kanakkanUserId,
@@ -104,7 +104,7 @@ class _AppShellState extends ConsumerState<AppShell>
     bridge.startRealtimeListener();
     final granted = await bridge.checkPermissions();
     if (granted) {
-      final settings = await ref.read(ledgerDaoProvider).watchSettings().first;
+      final settings = await ref.read(userSettingsProvider.future);
       await bridge.scanInbox(
         minTimestamp: settings?.trackingStartAt ?? DateTime.now(),
       );

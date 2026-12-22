@@ -61,6 +61,10 @@ class AppDatabase extends _$AppDatabase {
     },
     beforeOpen: (details) async {
       await customStatement('PRAGMA foreign_keys = ON');
+      // Also install on existing v6 ledgers. Never recreate on every write.
+      for (final statement in ledgerIndexes) {
+        await customStatement(statement);
+      }
       await customStatement('''
         CREATE TABLE IF NOT EXISTS ledger_pull_cursor (
           scope TEXT PRIMARY KEY,
@@ -69,6 +73,34 @@ class AppDatabase extends _$AppDatabase {
       ''');
     },
   );
+
+  static const ledgerIndexes = [
+    'CREATE INDEX IF NOT EXISTS ix_txn_date ON transactions(is_deleted, timestamp DESC)',
+    'CREATE INDEX IF NOT EXISTS ix_txn_balance ON transactions(account_id, source, timestamp DESC)',
+    'CREATE INDEX IF NOT EXISTS ix_txn_history ON transactions(account_id, is_deleted, timestamp DESC)',
+    'CREATE INDEX IF NOT EXISTS ix_txn_match ON transactions(is_deleted, type, amount_paise, timestamp)',
+    'CREATE INDEX IF NOT EXISTS ix_txn_adjustment ON transactions(is_deleted, type, source, payee, timestamp DESC)',
+    'CREATE INDEX IF NOT EXISTS ix_txn_link ON transactions(note, is_deleted)',
+    'CREATE INDEX IF NOT EXISTS ix_account_list ON accounts(is_deleted, is_active, is_cash DESC, name)',
+    'CREATE INDEX IF NOT EXISTS ix_cycle_list ON salary_cycles(is_active, is_deleted, start_date DESC)',
+    'CREATE INDEX IF NOT EXISTS ix_category_list ON categories(is_deleted, name)',
+    'CREATE INDEX IF NOT EXISTS ix_rule_list ON payee_rules(is_deleted, display_name)',
+    'CREATE INDEX IF NOT EXISTS ix_rule_match ON payee_rules(payee_pattern, is_deleted)',
+    'CREATE INDEX IF NOT EXISTS ix_bill_list ON recurring_bills(is_deleted, next_due_date)',
+    'CREATE INDEX IF NOT EXISTS ix_loan_list ON friend_loans(is_deleted, is_settled, created_at DESC)',
+    'CREATE INDEX IF NOT EXISTS ix_loan_match ON friend_loans(is_deleted, is_settled, direction, amount_paise)',
+    'CREATE INDEX IF NOT EXISTS ix_sms_list ON unreadable_sms(status, received_at DESC)',
+    'CREATE INDEX IF NOT EXISTS ix_sms_match ON unreadable_sms(sender, received_at)',
+    'CREATE INDEX IF NOT EXISTS ix_email_list ON email_review_items(owner_scope, status, received_at DESC)',
+    'CREATE INDEX IF NOT EXISTS ix_alias_person ON person_aliases(person_id)',
+    'CREATE INDEX IF NOT EXISTS ix_accounts_pending ON accounts(is_synced)',
+    'CREATE INDEX IF NOT EXISTS ix_salary_cycles_pending ON salary_cycles(is_synced)',
+    'CREATE INDEX IF NOT EXISTS ix_categories_pending ON categories(is_synced, is_system)',
+    'CREATE INDEX IF NOT EXISTS ix_payee_rules_pending ON payee_rules(is_synced)',
+    'CREATE INDEX IF NOT EXISTS ix_recurring_bills_pending ON recurring_bills(is_synced)',
+    'CREATE INDEX IF NOT EXISTS ix_friend_loans_pending ON friend_loans(is_synced)',
+    'CREATE INDEX IF NOT EXISTS ix_transactions_pending ON transactions(is_synced)',
+  ];
 
   Future<void> _seedDefaultData() async {
     final now = DateTime.now();
@@ -96,18 +128,16 @@ class AppDatabase extends _$AppDatabase {
       ('cat_other', 'Other', 'want', 'category'),
     ];
 
-    for (final (id, name, bucket, icon) in defaultCategories) {
-      await into(categories).insertOnConflictUpdate(
-        CategoriesCompanion.insert(
-          id: id,
-          name: name,
-          bucket: bucket,
-          iconName: Value(icon),
-          isSystem: const Value(true),
-          updatedAt: Value(now),
-        ),
-      );
-    }
+    await batch((b) {
+      b.insertAllOnConflictUpdate(categories, [
+        for (final (id, name, bucket, icon) in defaultCategories)
+          CategoriesCompanion.insert(
+            id: id, name: name, bucket: bucket,
+            iconName: Value(icon), isSystem: const Value(true),
+            updatedAt: Value(now),
+          ),
+      ]);
+    });
 
     await _seedIncomeCategories();
   }
@@ -121,18 +151,16 @@ class AppDatabase extends _$AppDatabase {
       ('cat_inc_other', 'Other Income', 'income', 'attach_money'),
     ];
 
-    for (final (id, name, bucket, icon) in incomeCategories) {
-      await into(categories).insertOnConflictUpdate(
-        CategoriesCompanion.insert(
-          id: id,
-          name: name,
-          bucket: bucket,
-          iconName: Value(icon),
-          isSystem: const Value(true),
-          updatedAt: Value(now),
-        ),
-      );
-    }
+    await batch((b) {
+      b.insertAllOnConflictUpdate(categories, [
+        for (final (id, name, bucket, icon) in incomeCategories)
+          CategoriesCompanion.insert(
+            id: id, name: name, bucket: bucket,
+            iconName: Value(icon), isSystem: const Value(true),
+            updatedAt: Value(now),
+          ),
+      ]);
+    });
   }
 }
 

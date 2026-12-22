@@ -82,6 +82,32 @@ class _FakeAuth implements GmailAuthClient {
 }
 
 void main() {
+  test('a list of two messages takes one multipart detail request', () async {
+    var requests = 0;
+    final client = MockClient((req) async {
+      requests++;
+      if (req.url.path.endsWith('/messages')) {
+        return http.Response('{"messages":[{"id":"a"},{"id":"b"}]}', 200);
+      }
+      expect(req.method, 'POST');
+      expect(req.url.path, '/batch/gmail/v1');
+      expect(req.body, contains('/messages/a?format=full'));
+      expect(req.body, contains('/messages/b?format=full'));
+      final body = ['a', 'b'].map((id) =>
+          '--reply\r\nContent-Type: application/http\r\n\r\n'
+          'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n'
+          '{"id":"$id","payload":{"headers":[]},"snippet":"Hello"}\r\n').join();
+      return http.Response('${body}--reply--\r\n', 200, headers: {
+        'content-type': 'multipart/mixed; boundary=reply',
+      });
+    });
+    final service = GmailSyncService(authClient: _FakeAuth('a@example.com'), httpClient: client);
+    final result = await service.fetchBankAlertEmailsPaged();
+    expect(result.messages.map((m) => m.id), ['a', 'b']);
+    expect(result.failedCount, 0);
+    expect(requests, 2);
+  });
+
   late AppDatabase db;
   late LedgerDao dao;
 
@@ -118,12 +144,12 @@ void main() {
 
     final body1 = base64Url.encode(
       utf8.encode(
-        'Rs. 50.00 debited from A/c **1234 at Tea on 21-12-2026 at 10:30 AM. UPI Ref 100000000001.',
+        'Rs. 50.00 debited from A/c **1234 at Tea on 21-12-2026. UPI Ref 100000000001.',
       ),
     );
     final body2 = base64Url.encode(
       utf8.encode(
-        'Rs. 60.00 debited from A/c **1234 at Bus on 21-12-2026 at 10:30 AM. UPI Ref 100000000002.',
+        'Rs. 60.00 debited from A/c **1234 at Bus on 21-12-2026. UPI Ref 100000000002.',
       ),
     );
 
@@ -154,7 +180,7 @@ void main() {
         return http.Response(
           jsonEncode({
             'id': 'm1',
-            'internalDate': '1797831000000',
+            'internalDate': '1766300000000',
             'payload': {
               'mimeType': 'text/plain',
               'headers': [
@@ -179,7 +205,7 @@ void main() {
         return http.Response(
           jsonEncode({
             'id': 'm2',
-            'internalDate': '1797831060000',
+            'internalDate': '1766300060000',
             'payload': {
               'mimeType': 'text/plain',
               'headers': [
