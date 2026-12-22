@@ -22,7 +22,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, classification_report
 from sklearn.model_selection import LeaveOneOut, train_test_split
-from sklearn.pipeline import Pipeline
+from sklearn.pipeline import FeatureUnion, Pipeline
 
 from supabase_loader import RealUserSnapshot, fetch_real_user_snapshot
 
@@ -105,7 +105,7 @@ def build_feature_text(
     return f"{payee} {vpa_part} {band} {slot} {day_type}".strip().lower()
 
 
-MODEL_CONFIG_VERSION = "tfidf_1_2_sublinear_logreg_alpha_0.5_v1"
+MODEL_CONFIG_VERSION = "word_1_2_char_wb_3_5_balanced_logreg_alpha_0.5_v2"
 
 
 def _is_balance_adjustment(t: dict[str, Any]) -> bool:
@@ -160,12 +160,13 @@ def _make_pipeline() -> Pipeline:
     return Pipeline(
         [
             (
-                "tfidf",
-                TfidfVectorizer(
-                    ngram_range=(1, 2),
-                    min_df=1,
-                    sublinear_tf=True,
-                ),
+                "features",
+                # Fit both vocabularies inside each fold. Character fragments
+                # retain evidence when merchant spellings or VPA suffixes vary.
+                FeatureUnion([
+                    ("word", TfidfVectorizer(ngram_range=(1, 2), sublinear_tf=True)),
+                    ("char", TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5))),
+                ]),
             ),
             (
                 "clf",

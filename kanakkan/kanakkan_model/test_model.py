@@ -46,6 +46,19 @@ class ModelLifecycleAndEvaluationTests(unittest.TestCase):
             os.environ["CFO_MODEL_KEY"] = self._orig_key
         self._tmp.cleanup()
 
+    def test_merchant_fragments_and_probabilities_survive_reload(self) -> None:
+        texts = ["grocer01", "grocer02", "cinema01", "cinema02"]
+        model = train._make_pipeline().fit(texts, ["need", "need", "want", "want"])
+        unseen = ["grocer03", "cinema03"]
+        self.assertEqual(model.predict(unseen).tolist(), ["need", "want"])
+        uid = "fragment_test"
+        card = {"status": "trained", "trained_at": "2026-12-18T12:00:00"}
+        model_store.publish(uid, card, model)
+        _, restored = model_store.load(uid)
+        self.assertEqual(restored.classes_.tolist(), model.classes_.tolist())
+        for row in restored.predict_proba(unseen):
+            self.assertAlmostEqual(sum(row), 1.0)
+
     def test_stale_publish_rejected_and_delete_cleans_artifacts(self) -> None:
         uid = "user_test_1"
         newer = {"status": "insufficient_real_data", "trained_at": "2026-12-18T12:00:00"}
