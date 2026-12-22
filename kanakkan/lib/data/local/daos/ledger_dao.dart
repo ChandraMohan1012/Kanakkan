@@ -25,8 +25,92 @@ class TransferAlert implements Exception {
   const TransferAlert(this.transaction);
 }
 
+// Lives inside a single SQLite transaction, never across users or scans.
+class _ImportPage {
+  final Map<String, Account> accounts;
+  final List<PayeeRule> rules;
+  final SalaryCycle? cycle;
+  final List<FriendLoan> loans;
+  final Map<String, DateTime> latest;
+  final Map<String, DateTime> balances;
+  final Map<String, EmailReviewItem> reviews;
+  final Set<String> hashes;
+  _ImportPage(this.accounts, this.rules, this.cycle, this.loans,
+      this.latest, this.balances, this.reviews, this.hashes);
+}
+
 class LedgerDao {
-  LedgerDao(this.db);
+  LedgerDao(this.db) : _page = null;
+  LedgerDao._pageDao(this.db, this._page);
+  final _ImportPage? _page;
+
+  Future<T> importPage<T>({
+    required Iterable<String> hashes,
+    required Future<T> Function(LedgerDao) run,
+    String? ownerScope,
+    Iterable<String> messageIds = const [],
+  }) => db.transaction(() async {
+    final accounts = await (db.select(db.accounts)
+          ..where((a) => a.isActive.equals(true) & a.isDeleted.equals(false))).get();
+    final rules = await (db.select(db.payeeRules)
+          ..where((r) => r.isDeleted.equals(false))).get();
+    final cycle = await (db.select(db.salaryCycles)
+          ..where((c) => c.isDeleted.equals(false) & c.isActive.equals(true))
+          ..orderBy([(c) => OrderingTerm.desc(c.startDate)])
+          ..limit(1)).getSingleOrNull();
+    final loans = await (db.select(db.friendLoans)
+          ..where((f) => f.isDeleted.equals(false) & f.isSettled.equals(false) &
+              f.direction.equals('lent'))).get();
+    final t = db.transactions;
+    Future<Map<String, DateTime>> times(Expression<bool> predicate) async {
+      final maxTime = t.timestamp.max();
+      final rows = await (db.selectOnly(t)
+            ..addColumns([t.accountId, maxTime])
+            ..where(predicate)
+            ..groupBy([t.accountId])).get();
+      return {for (final row in rows) row.read(t.accountId)!: row.read(maxTime)!};
+    }
+    final latest = await times(t.isDeleted.equals(false));
+    final balances = await times(t.source.equals('sms') & t.note.contains('[bank-balance:'));
+    final reviews = <String, EmailReviewItem>{};
+    if (ownerScope != null) {
+      for (final ids in _chunks(messageIds)) {
+        final rows = await (db.select(db.emailReviewItems)
+              ..where((r) => r.ownerScope.equals(ownerScope) & r.messageId.isIn(ids))).get();
+        for (final row in rows) {
+          reviews[row.messageId] = row;
+        }
+      }
+    }
+    final known = <String>{};
+    for (final ids in _chunks(hashes)) {
+      final rows = await (db.selectOnly(t)
+            ..addColumns([t.dedupeHash])..where(t.dedupeHash.isIn(ids))).get();
+      known.addAll(rows.map((r) => r.read(t.dedupeHash)!));
+    }
+    final page = _ImportPage({for (final a in accounts) a.id: a},
+        rules, cycle, loans, latest, balances, reviews, known);
+    return run(LedgerDao._pageDao(db, page));
+  });
+
+  Future<bool> _knownHash(String hash) async {
+    final page = _page;
+    if (page != null) return page.hashes.contains(hash);
+    return (await (db.select(db.transactions)
+          ..where((t) => t.dedupeHash.equals(hash))
+          ..limit(1)).getSingleOrNull()) != null;
+  }
+
+  void _rememberAlert(Account account, int balance, DateTime at,
+      String hash, bool verified) {
+    final page = _page;
+    if (page == null) return;
+    page.hashes.add(hash);
+    page.accounts[account.id] = account.copyWith(balancePaise: balance);
+    final latest = page.latest[account.id];
+    if (latest == null || at.isAfter(latest)) page.latest[account.id] = at;
+    if (verified) page.balances[account.id] = at;
+  }
 
   final AppDatabase db;
   static const _uuid = Uuid();
@@ -349,6 +433,7 @@ class LedgerDao {
 
   // Checkpoints travel with their source row through the existing ledger sync.
   Future<DateTime?> latestBankTime(String accountId) async {
+    if (_page != null) return _page.balances[accountId];
     final rows = await (db.select(db.transactions)
           ..where((t) => t.accountId.equals(accountId) &
               t.source.equals('sms') &
@@ -1387,7 +1472,8 @@ class LedgerDao {
         bank.aliases.any((s) => s.toLowerCase() == key));
     if (banks.length != 1) return null;
     final bankId = banks.single.id;
-    final accounts = await (db.select(db.accounts)..where(
+    final accounts = _page?.accounts.values.where((a) => !a.isCash) ??
+        await (db.select(db.accounts)..where(
           (a) => a.isDeleted.equals(false) &
               a.isActive.equals(true) &
               a.isCash.equals(false),
@@ -1460,10 +1546,7 @@ class LedgerDao {
     final now = DateTime.now();
 
     return db.transaction(() async {
-      final existingTxn = await (db.select(
-        db.transactions,
-      )..where((t) => t.dedupeHash.equals(dedupeHash))).getSingleOrNull();
-      if (existingTxn != null) return EmailRecordOutcome.deduplicated;
+      if (await _knownHash(dedupeHash)) return EmailRecordOutcome.deduplicated;
 
       final matchedAccount = await _matchBankAccount(bankName, last4);
       if (matchedAccount == null) return EmailRecordOutcome.review;
@@ -1514,8 +1597,9 @@ class LedgerDao {
         return EmailRecordOutcome.inserted;
       }
 
-      final newerTxn =
-          await (db.select(db.transactions)
+      final hasNewer = _page != null
+          ? (_page.latest[matchedAccount.id]?.isAfter(timestamp) ?? false)
+          : (await (db.select(db.transactions)
                 ..where(
                   (t) =>
                       t.isDeleted.equals(false) &
@@ -1523,12 +1607,12 @@ class LedgerDao {
                       t.timestamp.isBiggerThanValue(timestamp),
                 )
                 ..limit(1))
-              .getSingleOrNull();
+              .getSingleOrNull()) != null;
 
       final delta = type == 'debit' ? -amountPaise : amountPaise;
       final covered = await _covered(matchedAccount.id, timestamp);
       final expectedBalance = matchedAccount.balancePaise + (covered ? 0 : delta);
-      final nextBalance = newerTxn != null || covered
+      final nextBalance = hasNewer || covered
           ? expectedBalance
           : (reportedBalancePaise ?? expectedBalance);
 
@@ -1542,7 +1626,7 @@ class LedgerDao {
         ),
       );
 
-      if (!covered && newerTxn == null &&
+      if (!covered && !hasNewer &&
           reportedBalancePaise != null &&
           matchedAccount.balancePaise > 0) {
         final drift = reportedBalancePaise - expectedBalance;
@@ -1572,6 +1656,8 @@ class LedgerDao {
         }
       }
 
+      _rememberAlert(matchedAccount, nextBalance, timestamp, dedupeHash,
+          !hasNewer && !covered && reportedBalancePaise != null);
       final matchedRule = isAtmWithdrawal
           ? null
           : await _findMatchingRule(payee: payee, upiVpa: upiVpa);
@@ -1611,7 +1697,7 @@ class LedgerDao {
         }
       }
 
-      final activeCycle =
+      final activeCycle = _page != null ? _page.cycle :
           await (db.select(db.salaryCycles)
                 ..where(
                   (c) => c.isDeleted.equals(false) & c.isActive.equals(true),
@@ -1633,7 +1719,7 @@ class LedgerDao {
               categoryId: Value(matchedRule?.categoryId),
               bucket: Value(resolved.bucket),
               source: 'sms',
-              note: Value(_captureNote('Gmail alert ($bankName)', newerTxn == null && !covered ? reportedBalancePaise : null, receivedAt, now)),
+              note: Value(_captureNote('Gmail alert ($bankName)', !hasNewer && !covered ? reportedBalancePaise : null, receivedAt, now)),
               upiVpa: Value(upiVpa),
               dedupeHash: Value(dedupeHash),
               timestamp: timestamp,
@@ -1662,7 +1748,7 @@ class LedgerDao {
     required DateTime transactionTimestamp,
     required DateTime receivedAt,
   }) async {
-    final existing =
+    final existing = _page != null ? _page.reviews[messageId] :
         await (db.select(db.emailReviewItems)..where(
               (r) =>
                   r.ownerScope.equals(ownerScope) &
@@ -1812,10 +1898,7 @@ class LedgerDao {
     final now = DateTime.now();
 
     return db.transaction(() async {
-      final existingTxn = await (db.select(
-        db.transactions,
-      )..where((t) => t.dedupeHash.equals(dedupeHash))).getSingleOrNull();
-      if (existingTxn != null) return false;
+      if (await _knownHash(dedupeHash)) return false;
 
       final matchedAccount = await _matchBankAccount(bankName, last4);
       if (matchedAccount == null) return false;
@@ -1823,11 +1906,7 @@ class LedgerDao {
       // Earlier versions keyed SMS by delivery time. A rescan must not
       // post the same message again after switching to bank timestamps.
       if (legacyHash != null && legacyHash != dedupeHash) {
-        final old = await (db.select(db.transactions)
-              ..where((t) => t.dedupeHash.equals(legacyHash))
-              ..limit(1))
-            .getSingleOrNull();
-        if (old != null) return false;
+        if (await _knownHash(legacyHash)) return false;
       }
       if (receivedAt != null) {
         final synced = await (db.select(db.transactions)
@@ -1872,8 +1951,9 @@ class LedgerDao {
         return false;
       }
 
-      final newerTxn =
-          await (db.select(db.transactions)
+      final hasNewer = _page != null
+          ? (_page.latest[matchedAccount.id]?.isAfter(timestamp) ?? false)
+          : (await (db.select(db.transactions)
                 ..where(
                   (t) =>
                       t.isDeleted.equals(false) &
@@ -1881,12 +1961,12 @@ class LedgerDao {
                       t.timestamp.isBiggerThanValue(timestamp),
                 )
                 ..limit(1))
-              .getSingleOrNull();
+              .getSingleOrNull()) != null;
 
       final delta = type == 'debit' ? -amountPaise : amountPaise;
       final covered = await _covered(matchedAccount.id, timestamp);
       final expectedBalance = matchedAccount.balancePaise + (covered ? 0 : delta);
-      final nextBalance = newerTxn != null || covered
+      final nextBalance = hasNewer || covered
           ? expectedBalance
           : (reportedBalancePaise ?? expectedBalance);
       await (db.update(
@@ -1901,7 +1981,7 @@ class LedgerDao {
 
       // Dual-sensor drift heal: record an idempotent audit transfer only for
       // latest-in-order balance observations.
-      if (!covered && newerTxn == null &&
+      if (!covered && !hasNewer &&
           reportedBalancePaise != null &&
           matchedAccount.balancePaise > 0) {
         final drift = reportedBalancePaise - expectedBalance;
@@ -1932,6 +2012,8 @@ class LedgerDao {
       }
 
       // Use verified exact keys for tagging only. Never overwrite the captured name.
+      _rememberAlert(matchedAccount, nextBalance, timestamp, dedupeHash,
+          !hasNewer && !covered && reportedBalancePaise != null);
       final matchedRule = isAtmWithdrawal
           ? null
           : await _findMatchingRule(payee: payee, upiVpa: upiVpa);
@@ -1975,7 +2057,7 @@ class LedgerDao {
       }
 
       // Link to active cycle if any
-      final activeCycle =
+      final activeCycle = _page != null ? _page.cycle :
           await (db.select(db.salaryCycles)
                 ..where(
                   (c) => c.isDeleted.equals(false) & c.isActive.equals(true),
@@ -1997,7 +2079,7 @@ class LedgerDao {
               categoryId: Value(categoryId),
               bucket: Value(bucket),
               source: 'sms',
-              note: Value(_captureNote(note, newerTxn == null && !covered ? reportedBalancePaise : null, receivedAt, now)),
+              note: Value(_captureNote(note, !hasNewer && !covered ? reportedBalancePaise : null, receivedAt, now)),
               upiVpa: Value(upiVpa),
               rawSms: Value(rawSms),
               dedupeHash: Value(dedupeHash),
@@ -2151,7 +2233,7 @@ class LedgerDao {
       return (type: type, bucket: ruleBucket);
     }
 
-    final pendingLoans =
+    final pendingLoans = _page?.loans.where((f) => f.amountPaise == amountPaise).toList() ??
         await (db.select(db.friendLoans)..where(
               (f) =>
                   f.isDeleted.equals(false) &
@@ -2171,6 +2253,7 @@ class LedgerDao {
           rawLower == personLower &&
           effLower == personLower;
       if (nameMatches) {
+        _page?.loans.remove(loan);
         await (db.update(
           db.friendLoans,
         )..where((f) => f.id.equals(loan.id))).write(
@@ -2200,7 +2283,7 @@ class LedgerDao {
     final name = payee.trim().toLowerCase();
     final key = vpa.isNotEmpty ? vpa : name;
     if (key.isEmpty || _genericPayees.contains(key)) return null;
-    final rows =
+    final rows = _page?.rules.where((r) => r.payeePattern == key).toList() ??
         await (db.select(db.payeeRules)..where(
               (r) => r.isDeleted.equals(false) & r.payeePattern.equals(key),
             ))
@@ -2461,7 +2544,8 @@ class LedgerDao {
           }
         }
         final writes = <AccountsCompanion>[];
-        for (final acc in remoteAccounts) {
+        for (final incoming in remoteAccounts) {
+          final acc = incoming.copyWith(updatedAt: Value(incoming.updatedAt.value.toLocal()));
           final existing = byId[acc.id.value];
           if (existing == null ||
               (acc.updatedAt.value.isAfter(existing.updatedAt) ||

@@ -144,12 +144,12 @@ void main() {
 
     final body1 = base64Url.encode(
       utf8.encode(
-        'Rs. 50.00 debited from A/c **1234 at Tea on 21-12-2026. UPI Ref 100000000001.',
+        'Rs. 50.00 debited from A/c **1234 at Tea on 21-12-2026 at 10:30 AM. UPI Ref 100000000001.',
       ),
     );
     final body2 = base64Url.encode(
       utf8.encode(
-        'Rs. 60.00 debited from A/c **1234 at Bus on 21-12-2026. UPI Ref 100000000002.',
+        'Rs. 60.00 debited from A/c **1234 at Bus on 21-12-2026 at 10:30 AM. UPI Ref 100000000002.',
       ),
     );
 
@@ -180,7 +180,7 @@ void main() {
         return http.Response(
           jsonEncode({
             'id': 'm1',
-            'internalDate': '1766300000000',
+            'internalDate': '1797831000000',
             'payload': {
               'mimeType': 'text/plain',
               'headers': [
@@ -205,7 +205,7 @@ void main() {
         return http.Response(
           jsonEncode({
             'id': 'm2',
-            'internalDate': '1766300060000',
+            'internalDate': '1797831060000',
             'payload': {
               'mimeType': 'text/plain',
               'headers': [

@@ -240,18 +240,33 @@ class SmsBridgeService {
       );
       if (rawList == null || rawList.isEmpty) return 0;
 
-      int imported = 0;
+      final page = <(RawSmsMessage, SmsParseResult)>[];
+      final hashes = <String>{};
       for (final item in rawList) {
-        if (item is Map) {
-          final msg = RawSmsMessage.fromMap(item);
-          if (minTimestamp != null && msg.timestamp.isBefore(minTimestamp)) {
-            continue;
-          }
-          final inserted = await _enqueue(() => processIncomingSms(msg, minTimestamp: minTimestamp));
-          if (inserted) imported++;
-        }
+        if (item is! Map) continue;
+        final msg = RawSmsMessage.fromMap(item);
+        if (minTimestamp != null && msg.timestamp.isBefore(minTimestamp)) continue;
+        final result = parser.parse(sender: msg.sender, body: msg.body, receivedAt: msg.timestamp);
+        if (result.status == SmsParseStatus.ignored) continue;
+        page.add((msg, result));
+        final txn = result.transaction;
+        if (txn == null || !txn.hasBankTime) continue;
+        hashes.add(_hash(txn, txn.timestamp));
+        hashes.add(_hash(txn, msg.timestamp));
       }
-      return imported;
+      if (page.isEmpty) return 0;
+      return await _enqueue(() => dao.importPage<int>(
+        hashes: hashes,
+        run: (batchDao) async {
+          var imported = 0;
+          for (final (msg, result) in page) {
+            if (await _saveSms(batchDao, msg, result, minTimestamp)) {
+              imported++;
+            }
+          }
+          return imported;
+        },
+      ));
     } on MissingPluginException {
       return 0;
     } on PlatformException {
@@ -279,6 +294,16 @@ class SmsBridgeService {
       receivedAt: sms.timestamp,
     );
 
+    return _saveSms(dao, sms, result, minTimestamp);
+  }
+
+  String _hash(ParsedSmsTransaction txn, DateTime at) => DedupeEngine.computeHash(
+    type: txn.type, amountPaise: txn.amountPaise, last4: txn.last4 ?? '0000',
+    timestamp: at, payee: txn.payee, upiRef: txn.upiRef,
+  );
+
+  Future<bool> _saveSms(LedgerDao dao, RawSmsMessage sms, SmsParseResult result,
+      DateTime? minTimestamp) async {
     if (result.status == SmsParseStatus.ignored) {
       return false;
     }
@@ -303,15 +328,7 @@ class SmsBridgeService {
       return false;
     }
     if (minTimestamp != null && txn.timestamp.isBefore(minTimestamp)) return false;
-    final hash = DedupeEngine.computeHash(
-      type: txn.type,
-      amountPaise: txn.amountPaise,
-      last4: txn.last4 ?? '0000',
-      timestamp: txn.timestamp,
-      payee: txn.payee,
-      upiRef: txn.upiRef,
-    );
-
+    final hash = _hash(txn, txn.timestamp);
     return dao.recordSmsTransaction(
       bankName: txn.bankName,
       type: txn.type,
@@ -319,14 +336,7 @@ class SmsBridgeService {
       payee: txn.payee,
       timestamp: txn.timestamp,
       receivedAt: sms.timestamp,
-      legacyHash: DedupeEngine.computeHash(
-        type: txn.type,
-        amountPaise: txn.amountPaise,
-        last4: txn.last4 ?? '0000',
-        timestamp: sms.timestamp,
-        payee: txn.payee,
-        upiRef: txn.upiRef,
-      ),
+      legacyHash: _hash(txn, sms.timestamp),
       rawSms: sms.body,
       dedupeHash: hash,
       last4: txn.last4,

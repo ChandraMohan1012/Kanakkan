@@ -473,6 +473,17 @@ class GmailSyncService {
       var beforeCutoff = 0;
       final reviewItems = <EmailReviewItem>[];
 
+      String hashFor(ParsedEmailTransaction txn) {
+        final cleanRef = DedupeEngine.normalizeRef(txn.upiRef);
+        return cleanRef == null ? 'email:$scopeHash:${txn.messageId}' :
+            DedupeEngine.computeHash(
+              type: txn.type, amountPaise: txn.amountPaise,
+              last4: txn.last4 ?? '', timestamp: txn.timestamp,
+              payee: txn.payee, upiRef: cleanRef,
+            );
+      }
+
+      final parsed = <String, EmailParseResult>{};
       for (final msg in pageResult.messages) {
         final res = _parser.parse(
           messageId: msg.id,
@@ -482,6 +493,19 @@ class GmailSyncService {
           receivedAt: msg.receivedAt,
           authenticationResults: msg.authenticationResults,
         );
+        parsed[msg.id] = res;
+      }
+      if (parsed.isNotEmpty) {
+        await dao.importPage<void>(
+          ownerScope: scopeHash,
+          messageIds: parsed.keys,
+          hashes: parsed.values.map((r) => r.transaction)
+              .whereType<ParsedEmailTransaction>().map(hashFor),
+          run: (batchDao) async {
+      final seen = <String>{};
+      for (final msg in pageResult.messages) {
+        if (!seen.add(msg.id)) continue;
+        final res = parsed[msg.id]!;
         if (res.status == EmailParseStatus.ignored) {
           ignored++;
           continue;
@@ -505,7 +529,7 @@ class GmailSyncService {
             ),
           );
           if (!dryRun && candidate != null && candidate.amountPaise > 0) {
-            await dao.upsertEmailReviewItem(
+            await batchDao.upsertEmailReviewItem(
               ownerScope: scopeHash,
               messageId: msg.id,
               bankName: candidate.bankName,
@@ -525,19 +549,8 @@ class GmailSyncService {
         }
 
         final txn = res.transaction!;
-        final cleanRef = DedupeEngine.normalizeRef(txn.upiRef);
-        final hash = cleanRef != null
-            ? DedupeEngine.computeHash(
-                type: txn.type,
-                amountPaise: txn.amountPaise,
-                last4: txn.last4 ?? '',
-                timestamp: txn.timestamp,
-                payee: txn.payee,
-                upiRef: cleanRef,
-              )
-            : 'email:$scopeHash:${txn.messageId}';
-
-        final outcome = await dao.recordEmailTransaction(
+        final hash = hashFor(txn);
+        final outcome = await batchDao.recordEmailTransaction(
           bankName: txn.bankName,
           type: txn.type,
           amountPaise: txn.amountPaise,
@@ -574,7 +587,7 @@ class GmailSyncService {
               ),
             );
             if (!dryRun) {
-              await dao.upsertEmailReviewItem(
+              await batchDao.upsertEmailReviewItem(
                 ownerScope: scopeHash,
                 messageId: msg.id,
                 bankName: txn.bankName,
@@ -593,6 +606,9 @@ class GmailSyncService {
         }
       }
 
+          },
+        );
+      }
       if (!dryRun && pageResult.isComplete && pageResult.failedCount == 0) {
         await _writeLastSyncAt(cursorKey, syncStartedAt);
       }
