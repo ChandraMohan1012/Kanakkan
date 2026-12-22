@@ -2,6 +2,7 @@ import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../core/constants/bank_catalog.dart';
+import '../../../core/utils/transaction_semantics.dart';
 import '../app_database.dart';
 import '../../../sms/dedupe_engine.dart';
 
@@ -110,6 +111,21 @@ class LedgerDao {
   Stream<List<Transaction>> watchAllTransactions() {
     return (db.select(db.transactions)
           ..where((t) => t.isDeleted.equals(false))
+          ..orderBy([(t) => OrderingTerm.desc(t.timestamp)]))
+        .watch();
+  }
+
+  Stream<List<Transaction>> watchBalanceAdjustments() {
+    return (db.select(db.transactions)
+          ..where(
+            (t) =>
+                t.isDeleted.equals(false) &
+                t.type.equals('transfer') &
+                t.source.equals('sms') &
+                t.payee.equals(bankBalanceSyncPayee) &
+                (t.note.like('$legacyAdjustmentNotePrefix%') |
+                    t.note.like('$versionedAdjustmentNotePrefix%')),
+          )
           ..orderBy([(t) => OrderingTerm.desc(t.timestamp)]))
         .watch();
   }
@@ -1424,6 +1440,36 @@ class LedgerDao {
         ),
       );
 
+      if (newerTxn == null &&
+          reportedBalancePaise != null &&
+          matchedAccount.balancePaise > 0) {
+        final drift = reportedBalancePaise - expectedBalance;
+        if (drift.abs() >= 100) {
+          final adjHash = 'bal-adj:${matchedAccount.id}:$dedupeHash';
+          final existingAdj = await (db.select(
+            db.transactions,
+          )..where((t) => t.dedupeHash.equals(adjHash))).getSingleOrNull();
+          if (existingAdj == null) {
+            await db
+                .into(db.transactions)
+                .insert(
+                  TransactionsCompanion.insert(
+                    id: _uuid.v4(),
+                    accountId: matchedAccount.id,
+                    type: 'transfer',
+                    amountPaise: drift.abs(),
+                    payee: bankBalanceSyncPayee,
+                    source: 'sms',
+                    note: Value(buildAdjustmentNote(drift)),
+                    dedupeHash: Value(adjHash),
+                    timestamp: timestamp,
+                    updatedAt: Value(now),
+                  ),
+                );
+          }
+        }
+      }
+
       final matchedRule = isAtmWithdrawal
           ? null
           : await _findMatchingRule(payee: payee, upiVpa: upiVpa);
@@ -1744,9 +1790,22 @@ class LedgerDao {
             );
       } else {
         accountId = matchedAccount.id;
+        final newerTxn =
+            await (db.select(db.transactions)
+                  ..where(
+                    (t) =>
+                        t.isDeleted.equals(false) &
+                        t.accountId.equals(accountId) &
+                        t.timestamp.isBiggerThanValue(timestamp),
+                  )
+                  ..limit(1))
+                .getSingleOrNull();
+
         final delta = type == 'debit' ? -amountPaise : amountPaise;
         final expectedBalance = matchedAccount.balancePaise + delta;
-        final nextBalance = reportedBalancePaise ?? expectedBalance;
+        final nextBalance = newerTxn != null
+            ? expectedBalance
+            : (reportedBalancePaise ?? expectedBalance);
         await (db.update(
           db.accounts,
         )..where((a) => a.id.equals(accountId))).write(
@@ -1757,27 +1816,35 @@ class LedgerDao {
           ),
         );
 
-        // Dual-sensor drift heal: record an audit transfer if bank balance drifted
-        if (reportedBalancePaise != null && matchedAccount.balancePaise > 0) {
+        // Dual-sensor drift heal: record an idempotent audit transfer only for
+        // latest-in-order balance observations.
+        if (newerTxn == null &&
+            reportedBalancePaise != null &&
+            matchedAccount.balancePaise > 0) {
           final drift = reportedBalancePaise - expectedBalance;
           if (drift.abs() >= 100) {
-            await db
-                .into(db.transactions)
-                .insert(
-                  TransactionsCompanion.insert(
-                    id: _uuid.v4(),
-                    accountId: accountId,
-                    type: 'transfer',
-                    amountPaise: drift.abs(),
-                    payee: 'Bank Balance Sync',
-                    source: 'sms',
-                    note: Value(
-                      'Auto-reconciled ${drift > 0 ? '+' : '-'}₹${(drift.abs() / 100).toStringAsFixed(2)} drift',
+            final adjHash = 'bal-adj:$accountId:$dedupeHash';
+            final existingAdj = await (db.select(
+              db.transactions,
+            )..where((t) => t.dedupeHash.equals(adjHash))).getSingleOrNull();
+            if (existingAdj == null) {
+              await db
+                  .into(db.transactions)
+                  .insert(
+                    TransactionsCompanion.insert(
+                      id: _uuid.v4(),
+                      accountId: accountId,
+                      type: 'transfer',
+                      amountPaise: drift.abs(),
+                      payee: bankBalanceSyncPayee,
+                      source: 'sms',
+                      note: Value(buildAdjustmentNote(drift)),
+                      dedupeHash: Value(adjHash),
+                      timestamp: timestamp,
+                      updatedAt: Value(now),
                     ),
-                    timestamp: now,
-                    updatedAt: Value(now),
-                  ),
-                );
+                  );
+            }
           }
         }
       }

@@ -45,6 +45,10 @@ final allTransactionsProvider = StreamProvider<List<Transaction>>((ref) {
   return ref.watch(ledgerDaoProvider).watchAllTransactions();
 });
 
+final balanceAdjustmentsProvider = StreamProvider<List<Transaction>>((ref) {
+  return ref.watch(ledgerDaoProvider).watchBalanceAdjustments();
+});
+
 final categoriesProvider = StreamProvider<List<Category>>((ref) {
   return ref.watch(ledgerDaoProvider).watchCategories();
 });

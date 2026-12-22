@@ -200,10 +200,11 @@ class ModelEnsureAndReuseTests(unittest.TestCase):
         with patch("train.fetch_real_user_snapshot", return_value=snap):
             first = train.ensure_model(bearer_token="tok")
 
-        # Reorder transactions + add unrelated credit, untagged debit, and account change
+        # Reorder transactions + add unrelated credit, untagged debit, balance adjustment, and account change
         reordered = list(reversed(snap.transactions)) + [
             {"id": "c1", "type": "credit", "bucket": None, "payee": "Salary", "amount_paise": 500000, "timestamp": "2026-12-19T09:00:00+05:30", "is_deleted": False},
             {"id": "u1", "type": "debit", "bucket": None, "payee": "Unknown", "amount_paise": 1000, "timestamp": "2026-12-19T10:00:00+05:30", "is_deleted": False},
+            {"id": "adj1", "type": "transfer", "source": "sms", "bucket": None, "payee": "Bank Balance Sync", "note": "Auto-reconciled +₹75.90 drift", "amount_paise": 7590, "timestamp": "2026-12-19T10:05:00+05:30", "is_deleted": False},
         ]
         snap_unrelated = _make_snapshot(txns=reordered, accounts=[{"id": "a1", "balance_paise": 99999, "is_cash": False}])
         with patch("train.fetch_real_user_snapshot", return_value=snap_unrelated), \

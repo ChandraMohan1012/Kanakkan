@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/utils/currency_utils.dart';
+import '../../core/utils/transaction_semantics.dart';
 import '../../core/widgets/skeleton_widgets.dart';
 import '../../providers/ledger_providers.dart';
 import '../transactions/tag_transaction_sheet.dart';
@@ -29,7 +30,10 @@ class _SpendsScreenState extends ConsumerState<SpendsScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final txnsAsync = ref.watch(allTransactionsProvider);
-    final transactions = txnsAsync.asData?.value ?? const [];
+    final rawTransactions = txnsAsync.asData?.value ?? const [];
+    final transactions = rawTransactions
+        .where((t) => !isTransactionBalanceAdjustment(t))
+        .toList();
     final dateFmt = DateFormat('dd MMM, hh:mm a');
 
     final filtered = transactions.where((t) {

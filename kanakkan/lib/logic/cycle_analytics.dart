@@ -1,4 +1,5 @@
 import '../core/utils/string_utils.dart';
+import '../core/utils/transaction_semantics.dart';
 import '../../data/local/app_database.dart';
 import 'safe_day.dart';
 
@@ -82,6 +83,7 @@ class CycleAnalytics {
 
     for (final txn in transactions) {
       if (txn.isDeleted || txn.bucket == 'friend') continue;
+      if (isTransactionBalanceAdjustment(txn)) continue;
       if (txn.payee == 'Own transfer' &&
           (txn.note ?? '').startsWith('own-transfer:')) {
         continue;
@@ -175,6 +177,9 @@ class CycleAnalytics {
     final groups = <List<Transaction>>[];
     for (final txn in transactions) {
       if (txn.isDeleted || txn.type != 'debit' || txn.bucket == 'friend') {
+        continue;
+      }
+      if (isTransactionBalanceAdjustment(txn)) {
         continue;
       }
       if (txn.payee == 'Own transfer' &&

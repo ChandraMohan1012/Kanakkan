@@ -17,6 +17,7 @@ import '../../providers/ledger_providers.dart';
 import '../../providers/theme_provider.dart';
 import '../cycles/salary_goal_sheet.dart';
 import '../onboarding/widgets/bank_setup_guide_sheet.dart';
+import 'balance_adjustments_screen.dart';
 import 'cloud_sync_screen.dart';
 import 'email_review_queue_screen.dart';
 import 'manage_categories_screen.dart';
@@ -544,6 +545,8 @@ class SettingsScreen extends ConsumerWidget {
     final settings = ref.watch(userSettingsProvider).asData?.value;
     final cycle = ref.watch(activeCycleProvider).asData?.value;
     final accounts = ref.watch(accountsProvider).asData?.value ?? const [];
+    final balanceAdjustments =
+        ref.watch(balanceAdjustmentsProvider).asData?.value ?? const [];
     final rules = ref.watch(payeeRulesProvider).asData?.value ?? const [];
     final unreadable =
         ref.watch(pendingUnreadableSmsProvider).asData?.value ?? const [];
@@ -751,6 +754,19 @@ class SettingsScreen extends ConsumerWidget {
                       title: 'Linked Accounts',
                       trailingText: '${accounts.length}',
                       onTap: () => _showLinkedAccountsSheet(context, ref),
+                    ),
+                    const _ThinDivider(),
+                    _SettingsRow(
+                      icon: Icons.sync_alt_rounded,
+                      title: 'Balance Adjustment History',
+                      trailingText: balanceAdjustments.isEmpty
+                          ? null
+                          : '${balanceAdjustments.length}',
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const BalanceAdjustmentsScreen(),
+                        ),
+                      ),
                     ),
                     const _ThinDivider(),
                     _SettingsRow(

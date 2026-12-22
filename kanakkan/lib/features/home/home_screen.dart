@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/utils/currency_utils.dart';
+import '../../core/utils/transaction_semantics.dart';
 import '../../core/widgets/skeleton_widgets.dart';
 import '../../data/local/app_database.dart';
 import '../../logic/cycle_analytics.dart';
@@ -26,8 +27,11 @@ class HomeScreen extends ConsumerWidget {
     final accounts = accountsAsync.asData?.value ?? const [];
     final totalPaise =
         accounts.fold<int>(0, (sum, account) => sum + account.balancePaise);
-    final recentTxns =
+    final rawRecentTxns =
         ref.watch(recentTransactionsProvider).asData?.value ?? const [];
+    final recentTxns = rawRecentTxns
+        .where((t) => !isTransactionBalanceAdjustment(t))
+        .toList();
     final summary = ref.watch(cycleSummaryProvider);
     final pendingLoans =
         ref.watch(pendingFriendLoansProvider).asData?.value ?? const [];

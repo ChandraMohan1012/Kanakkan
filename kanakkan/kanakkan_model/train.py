@@ -108,6 +108,19 @@ def build_feature_text(
 MODEL_CONFIG_VERSION = "tfidf_1_2_sublinear_logreg_alpha_0.5_v1"
 
 
+def _is_balance_adjustment(t: dict[str, Any]) -> bool:
+    note = str(t.get("note") or "")
+    return (
+        t.get("type") == "transfer"
+        and t.get("source") == "sms"
+        and t.get("payee") == "Bank Balance Sync"
+        and (
+            note.startswith("Auto-reconciled ")
+            or note.startswith("bal-adj:v1:")
+        )
+    )
+
+
 def _eligible_tagged_debits(transactions: list[dict[str, Any]]) -> list[dict[str, Any]]:
     eligible = [
         t
@@ -115,6 +128,7 @@ def _eligible_tagged_debits(transactions: list[dict[str, Any]]) -> list[dict[str
         if t.get("type") == "debit"
         and t.get("bucket")
         and not t.get("is_deleted", False)
+        and not _is_balance_adjustment(t)
     ]
     return sorted(eligible, key=_canonical_debit_tuple)
 

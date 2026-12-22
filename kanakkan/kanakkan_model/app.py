@@ -22,7 +22,7 @@ from cfo_engine import (
     forecast_wealth_comparison,
 )
 from supabase_loader import authenticate_user, fetch_real_user_snapshot
-from train import build_feature_text, ensure_model, train_and_verify
+from train import _is_balance_adjustment, build_feature_text, ensure_model, train_and_verify
 
 app = FastAPI(title="Kanakkan CFO", version="1.0.0")
 MAX_REQUEST_BYTES = 65536
@@ -267,10 +267,11 @@ def api_snapshot(
         cycle = active_cycles[0] if active_cycles else (snap.salary_cycles[0] if snap.salary_cycles else None)
         salary_inr = round(int(cycle["salary_amount_paise"]) / 100.0, 2) if cycle else 0.0
         goal_inr = round(int(cycle["savings_goal_paise"]) / 100.0, 2) if cycle else 0.0
+        visible_txns = [t for t in snap.transactions if not _is_balance_adjustment(t)]
         saving_txns_inr = round(
             sum(
                 int(t.get("amount_paise", 0))
-                for t in snap.transactions
+                for t in visible_txns
                 if t.get("type") == "debit" and t.get("bucket") == "saving"
             )
             / 100.0,
@@ -281,7 +282,7 @@ def api_snapshot(
         )
         bank_inr = round(total_balance_inr - cash_inr, 2)
         bucket_totals = {"need": 0.0, "want": 0.0, "saving": 0.0}
-        for t in snap.transactions:
+        for t in visible_txns:
             if t.get("type") == "debit":
                 b = str(t.get("bucket") or "")
                 if b in bucket_totals:
@@ -297,12 +298,12 @@ def api_snapshot(
                 "source": t.get("source") or "manual",
                 "timestamp": t.get("timestamp") or "",
             }
-            for t in snap.transactions[:10]
+            for t in visible_txns[:10]
         ]
         return {
             "email": snap.email,
             "accounts_count": len(snap.accounts),
-            "transactions_count": len(snap.transactions),
+            "transactions_count": len(visible_txns),
             "total_balance_inr": total_balance_inr,
             "cash_balance_inr": cash_inr,
             "bank_balance_inr": bank_inr,
@@ -473,7 +474,8 @@ def api_monitor(
     # 3. Data-based feature activity (free signal from existing tables)
     src_counts: dict[str, int] = {}
     untagged_debits = 0
-    for t in snap.transactions:
+    non_adj_txns = [t for t in snap.transactions if not _is_balance_adjustment(t)]
+    for t in non_adj_txns:
         src = str(t.get("source") or "unknown")
         src_counts[src] = src_counts.get(src, 0) + 1
         if t.get("type") == "debit" and not t.get("bucket"):
@@ -482,7 +484,7 @@ def api_monitor(
     # Possible duplicate scan (same amount + payee within 5 mins)
     possible_dups: list[dict[str, Any]] = []
     sorted_txns = sorted(
-        snap.transactions, key=lambda x: str(x.get("timestamp") or ""), reverse=True
+        non_adj_txns, key=lambda x: str(x.get("timestamp") or ""), reverse=True
     )
     for i in range(len(sorted_txns) - 1):
         a, b = sorted_txns[i], sorted_txns[i + 1]
