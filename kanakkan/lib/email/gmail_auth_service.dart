@@ -91,23 +91,7 @@ class GoogleSignInGmailAuthClient implements GmailAuthClient {
     final savedEmail = await _safeReadEmail();
     if (savedEmail == null) return null;
 
-    if (isConfigured) {
-      await _ensureInitialized();
-      final attempt = GoogleSignIn.instance.attemptLightweightAuthentication();
-      if (attempt != null) {
-        try {
-          _account = await attempt;
-        } catch (_) {
-          _account = null;
-        }
-      }
-      if (_account != null) {
-        return GmailAccountInfo(
-          email: _account!.email.trim().toLowerCase(),
-          displayName: _account!.displayName,
-        );
-      }
-    }
+    // Display cached identity only. Restore credentials when sync needs them.
     return GmailAccountInfo(email: savedEmail);
   }
 
@@ -155,7 +139,13 @@ class GoogleSignInGmailAuthClient implements GmailAuthClient {
       final attempt = GoogleSignIn.instance.attemptLightweightAuthentication();
       if (attempt != null) {
         try {
-          _account = await attempt;
+          final restored = await attempt;
+          final expected = await _safeReadEmail();
+          if (restored != null &&
+              expected != null &&
+              restored.email.trim().toLowerCase() == expected) {
+            _account = restored;
+          }
         } catch (_) {}
       }
     }

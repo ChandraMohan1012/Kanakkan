@@ -6,12 +6,18 @@ void main() {
   testWidgets('denial keeps ledger hidden, unlock and background relock', (
     tester,
   ) async {
+    var now = DateTime.utc(2026);
+    var prompts = 0;
     bool granted = false;
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpWidget(
       MaterialApp(
         home: DeviceLock(
-          authenticate: () async => granted,
+          now: () => now,
+          authenticate: () async {
+            prompts++;
+            return granted;
+          },
           child: const Text('Private ledger'),
         ),
       ),
@@ -22,11 +28,31 @@ void main() {
     await tester.tap(find.text('Unlock'));
     await tester.pumpAndSettle();
     expect(find.text('Private ledger'), findsOneWidget);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    final change = tester.binding.handleAppLifecycleStateChanged;
+    change(AppLifecycleState.inactive);
+    now = now.add(const Duration(minutes: 1));
+    change(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('Private ledger'), findsOneWidget);
+    expect(prompts, 2);
+
+    change(AppLifecycleState.hidden);
+    now = now.add(const Duration(seconds: 29));
+    change(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('Private ledger'), findsOneWidget);
+    expect(prompts, 2);
+
+    granted = false;
+    change(AppLifecycleState.hidden);
+    now = now.add(const Duration(seconds: 1));
+    change(AppLifecycleState.paused);
+    now = now.add(const Duration(seconds: 29));
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
     expect(find.text('Private ledger'), findsNothing);
     expect(find.text('Unlock'), findsOneWidget);
+    expect(prompts, 3);
   });
 
   testWidgets('unlocks when system prompt leaves lifecycle inactive', (
