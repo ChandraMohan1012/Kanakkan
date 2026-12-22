@@ -35,6 +35,8 @@ class _ImportPage {
   final Map<String, DateTime> balances;
   final Map<String, EmailReviewItem> reviews;
   final Set<String> hashes;
+  final Map<String, Transaction> nearby = {};
+  final Set<(String, String, int)> unreadable = {};
   _ImportPage(this.accounts, this.rules, this.cycle, this.loans,
       this.latest, this.balances, this.reviews, this.hashes);
 }
@@ -46,6 +48,8 @@ class LedgerDao {
 
   Future<T> importPage<T>({
     required Iterable<String> hashes,
+    required Iterable<DateTime> eventTimes,
+    Iterable<DateTime> receiptTimes = const [],
     required Future<T> Function(LedgerDao) run,
     String? ownerScope,
     Iterable<String> messageIds = const [],
@@ -83,15 +87,42 @@ class LedgerDao {
       }
     }
     final known = <String>{};
-    for (final ids in _chunks(hashes)) {
+    final keys = hashes.toSet();
+    for (final ids in _chunks([
+      ...keys,
+      for (final account in accounts.where((a) => !a.isCash))
+        for (final key in keys) 'bal-adj:${account.id}:$key',
+    ])) {
       final rows = await (db.selectOnly(t)
             ..addColumns([t.dedupeHash])..where(t.dedupeHash.isIn(ids))).get();
       known.addAll(rows.map((r) => r.read(t.dedupeHash)!));
     }
     final page = _ImportPage({for (final a in accounts) a.id: a},
         rules, cycle, loans, latest, balances, reviews, known);
+    final received = receiptTimes.toSet().toList();
+    for (var offset = 0; offset < received.length; offset += 400) {
+      final rows = await (db.select(db.unreadableSms)
+            ..where((r) => r.receivedAt.isIn(received.skip(offset).take(400)))).get();
+      for (final row in rows) {
+        page.unreadable.add((row.sender, row.body, _second(row.receivedAt)));
+      }
+    }
+    // Limit each lookup to the matching windows, even for a sparse inbox.
+    final timesToCheck = {...eventTimes, ...received}.toList();
+    for (var start = 0; start < timesToCheck.length; start += 50) {
+      final windows = timesToCheck.skip(start).take(50).map<Expression<bool>>((at) =>
+          t.timestamp.isBiggerOrEqualValue(at.subtract(const Duration(minutes: 5))) &
+          t.timestamp.isSmallerOrEqualValue(at.add(const Duration(minutes: 5))));
+      final rows = await (db.select(t)
+            ..where((_) => windows.reduce((a, b) => a | b))).get();
+      for (final row in rows) {
+        page.nearby[row.id] = row;
+      }
+    }
     return run(LedgerDao._pageDao(db, page));
   });
+
+  static int _second(DateTime at) => at.millisecondsSinceEpoch ~/ 1000;
 
   Future<bool> _knownHash(String hash) async {
     final page = _page;
@@ -467,7 +498,10 @@ class LedgerDao {
       .get();
 
   Future<bool> _matchesTransfer(String id, String type, int amount, DateTime at) async {
-    final rows = await _nearby(id, type, amount, at);
+    final rows = _page?.nearby.values.where((t) => !t.isDeleted &&
+        t.accountId == id && t.type == type && t.amountPaise == amount &&
+        (_second(t.timestamp) - _second(at)).abs() <= 180) ??
+        await _nearby(id, type, amount, at);
     return rows.any(isOwnMove);
   }
 
@@ -1218,12 +1252,16 @@ class LedgerDao {
     required String body,
     required DateTime receivedAt,
   }) async {
-    final duplicate = await (db.select(db.unreadableSms)
+    if (_page != null) {
+      if (!_page.unreadable.add((sender, body, _second(receivedAt)))) return;
+    } else {
+      final duplicate = await (db.select(db.unreadableSms)
           ..where((r) => r.sender.equals(sender) &
               r.receivedAt.equals(receivedAt) & r.body.equals(body))
           ..limit(1))
         .getSingleOrNull();
-    if (duplicate != null) return;
+      if (duplicate != null) return;
+    }
     await db
         .into(db.unreadableSms)
         .insert(
@@ -1561,6 +1599,12 @@ class LedgerDao {
       final windowStart = timestamp.subtract(const Duration(minutes: 5));
       final windowEnd = timestamp.add(const Duration(minutes: 5));
       final recentSame =
+          _page?.nearby.values.where((t) => !t.isDeleted &&
+              t.accountId == matchedAccount.id &&
+              const {'sms', 'gpay', 'upi_notif', 'phonepe', 'paytm'}.contains(t.source) &&
+              t.type == type && t.amountPaise == amountPaise &&
+              _second(t.timestamp) >= _second(windowStart) &&
+              _second(t.timestamp) <= _second(windowEnd)).toList() ??
           await (db.select(db.transactions)..where(
                 (t) =>
                     t.isDeleted.equals(false) &
@@ -1632,10 +1676,8 @@ class LedgerDao {
         final drift = reportedBalancePaise - expectedBalance;
         if (drift.abs() >= 100) {
           final adjHash = 'bal-adj:${matchedAccount.id}:$dedupeHash';
-          final existingAdj = await (db.select(
-            db.transactions,
-          )..where((t) => t.dedupeHash.equals(adjHash))).getSingleOrNull();
-          if (existingAdj == null) {
+          if (!await _knownHash(adjHash)) {
+            _page?.hashes.add(adjHash);
             await db
                 .into(db.transactions)
                 .insert(
@@ -1674,8 +1716,9 @@ class LedgerDao {
             );
 
       if (isAtmWithdrawal) {
-        final cashWallet =
-            await (db.select(db.accounts)
+        final cashWallet = _page != null
+            ? _page.accounts.values.where((a) => a.isCash).firstOrNull
+            : await (db.select(db.accounts)
                   ..where(
                     (a) =>
                         a.isDeleted.equals(false) &
@@ -1685,6 +1728,9 @@ class LedgerDao {
                   ..limit(1))
                 .getSingleOrNull();
         if (cashWallet != null) {
+          _page?.accounts[cashWallet.id] = cashWallet.copyWith(
+            balancePaise: cashWallet.balancePaise + amountPaise,
+          );
           await (db.update(
             db.accounts,
           )..where((a) => a.id.equals(cashWallet.id))).write(
@@ -1706,9 +1752,9 @@ class LedgerDao {
                 ..limit(1))
               .getSingleOrNull();
 
-      await db
+      final captured = await db
           .into(db.transactions)
-          .insert(
+          .insertReturning(
             TransactionsCompanion.insert(
               id: _uuid.v4(),
               accountId: matchedAccount.id,
@@ -1726,6 +1772,7 @@ class LedgerDao {
               updatedAt: Value(now),
             ),
           );
+      _page?.nearby[captured.id] = captured;
 
       return EmailRecordOutcome.inserted;
     });
@@ -1909,7 +1956,13 @@ class LedgerDao {
         if (await _knownHash(legacyHash)) return false;
       }
       if (receivedAt != null) {
-        final synced = await (db.select(db.transactions)
+        final synced = _page != null
+            ? _page.nearby.values.where((t) => t.accountId == accountId &&
+                t.source == 'sms' && t.amountPaise == amountPaise &&
+                t.type == type && t.payee == payee &&
+                (_second(t.timestamp) == _second(timestamp) ||
+                 _second(t.timestamp) == _second(receivedAt))).firstOrNull
+            : await (db.select(db.transactions)
               ..where((t) => t.accountId.equals(accountId) &
                   t.source.equals('sms') & t.amountPaise.equals(amountPaise) &
                   t.type.equals(type) & t.payee.equals(payee) &
@@ -1929,6 +1982,11 @@ class LedgerDao {
       final windowStart = timestamp.subtract(crossSourceWindow);
       final windowEnd = timestamp.add(crossSourceWindow);
       final recentSame =
+          _page?.nearby.values.where((t) => !t.isDeleted &&
+              crossSources.contains(t.source) &&
+              t.type == type && t.amountPaise == amountPaise &&
+              _second(t.timestamp) >= _second(windowStart) &&
+              _second(t.timestamp) <= _second(windowEnd)).toList() ??
           await (db.select(db.transactions)..where(
                 (t) =>
                     t.isDeleted.equals(false) &
@@ -1987,10 +2045,8 @@ class LedgerDao {
         final drift = reportedBalancePaise - expectedBalance;
         if (drift.abs() >= 100) {
           final adjHash = 'bal-adj:$accountId:$dedupeHash';
-          final existingAdj = await (db.select(
-            db.transactions,
-          )..where((t) => t.dedupeHash.equals(adjHash))).getSingleOrNull();
-          if (existingAdj == null) {
+          if (!await _knownHash(adjHash)) {
+            _page?.hashes.add(adjHash);
             await db
                 .into(db.transactions)
                 .insert(
@@ -2033,8 +2089,9 @@ class LedgerDao {
 
       // Move ATM cash withdrawal into Cash Wallet so it isn't double-counted
       if (isAtmWithdrawal) {
-        final cashWallet =
-            await (db.select(db.accounts)
+        final cashWallet = _page != null
+            ? _page.accounts.values.where((a) => a.isCash).firstOrNull
+            : await (db.select(db.accounts)
                   ..where(
                     (a) =>
                         a.isDeleted.equals(false) &
@@ -2044,6 +2101,9 @@ class LedgerDao {
                   ..limit(1))
                 .getSingleOrNull();
         if (cashWallet != null) {
+          _page?.accounts[cashWallet.id] = cashWallet.copyWith(
+            balancePaise: cashWallet.balancePaise + amountPaise,
+          );
           await (db.update(
             db.accounts,
           )..where((a) => a.id.equals(cashWallet.id))).write(
@@ -2066,9 +2126,9 @@ class LedgerDao {
                 ..limit(1))
               .getSingleOrNull();
 
-      await db
+      final captured = await db
           .into(db.transactions)
-          .insert(
+          .insertReturning(
             TransactionsCompanion.insert(
               id: _uuid.v4(),
               accountId: accountId,
@@ -2087,6 +2147,7 @@ class LedgerDao {
               updatedAt: Value(now),
             ),
           );
+      _page?.nearby[captured.id] = captured;
 
       return true;
     });
@@ -2378,11 +2439,12 @@ class LedgerDao {
     };
     final missingCategoryIds = <String>[];
     if (referencedCatIds.isNotEmpty) {
-      final referencedRows = await (db.select(
-        db.categories,
-      )..where((c) => c.id.isIn(referencedCatIds.toList()))).get();
-      for (final c in referencedRows) {
-        categoriesById.putIfAbsent(c.id, () => c);
+      for (final ids in _chunks(referencedCatIds)) {
+        final rows = await (db.select(db.categories)
+              ..where((c) => c.id.isIn(ids))).get();
+        for (final c in rows) {
+          categoriesById.putIfAbsent(c.id, () => c);
+        }
       }
       for (final id in referencedCatIds) {
         if (!categoriesById.containsKey(id)) {
@@ -2420,9 +2482,11 @@ class LedgerDao {
             .where(pending.contains)
             .map((e) => e.id)
             .toList();
-        await (db.update(db.accounts)..where((t) => t.id.isIn(ids))).write(
-          const AccountsCompanion(isSynced: Value(true)),
-        );
+        for (final chunk in _chunks(ids)) {
+          await (db.update(db.accounts)..where((t) => t.id.isIn(chunk))).write(
+            const AccountsCompanion(isSynced: Value(true)),
+          );
+        }
       }
       if (bundle.cycles.isNotEmpty) {
         final pending = current.cycles.toSet();
@@ -2430,9 +2494,11 @@ class LedgerDao {
             .where(pending.contains)
             .map((e) => e.id)
             .toList();
-        await (db.update(db.salaryCycles)..where((t) => t.id.isIn(ids))).write(
-          const SalaryCyclesCompanion(isSynced: Value(true)),
-        );
+        for (final chunk in _chunks(ids)) {
+          await (db.update(db.salaryCycles)..where((t) => t.id.isIn(chunk))).write(
+            const SalaryCyclesCompanion(isSynced: Value(true)),
+          );
+        }
       }
       if (bundle.rules.isNotEmpty) {
         final pending = current.rules.toSet();
@@ -2440,9 +2506,11 @@ class LedgerDao {
             .where(pending.contains)
             .map((e) => e.id)
             .toList();
-        await (db.update(db.payeeRules)..where((t) => t.id.isIn(ids))).write(
-          const PayeeRulesCompanion(isSynced: Value(true)),
-        );
+        for (final chunk in _chunks(ids)) {
+          await (db.update(db.payeeRules)..where((t) => t.id.isIn(chunk))).write(
+            const PayeeRulesCompanion(isSynced: Value(true)),
+          );
+        }
       }
       if (bundle.transactions.isNotEmpty) {
         final pending = current.transactions.toSet();
@@ -2450,9 +2518,11 @@ class LedgerDao {
             .where(pending.contains)
             .map((e) => e.id)
             .toList();
-        await (db.update(db.transactions)..where((t) => t.id.isIn(ids))).write(
-          const TransactionsCompanion(isSynced: Value(true)),
-        );
+        for (final chunk in _chunks(ids)) {
+          await (db.update(db.transactions)..where((t) => t.id.isIn(chunk))).write(
+            const TransactionsCompanion(isSynced: Value(true)),
+          );
+        }
       }
       if (bundle.bills.isNotEmpty) {
         final pending = current.bills.toSet();
@@ -2460,8 +2530,10 @@ class LedgerDao {
             .where(pending.contains)
             .map((e) => e.id)
             .toList();
-        await (db.update(db.recurringBills)..where((t) => t.id.isIn(ids)))
-            .write(const RecurringBillsCompanion(isSynced: Value(true)));
+        for (final chunk in _chunks(ids)) {
+          await (db.update(db.recurringBills)..where((t) => t.id.isIn(chunk)))
+              .write(const RecurringBillsCompanion(isSynced: Value(true)));
+        }
       }
       if (bundle.friendLoans.isNotEmpty) {
         final pending = current.friendLoans.toSet();
@@ -2469,9 +2541,11 @@ class LedgerDao {
             .where(pending.contains)
             .map((e) => e.id)
             .toList();
-        await (db.update(db.friendLoans)..where((t) => t.id.isIn(ids))).write(
-          const FriendLoansCompanion(isSynced: Value(true)),
-        );
+        for (final chunk in _chunks(ids)) {
+          await (db.update(db.friendLoans)..where((t) => t.id.isIn(chunk))).write(
+            const FriendLoansCompanion(isSynced: Value(true)),
+          );
+        }
       }
       if (bundle.categories.isNotEmpty) {
         final pending = current.categories.toSet();
@@ -2479,9 +2553,11 @@ class LedgerDao {
             .where(pending.contains)
             .map((e) => e.id)
             .toList();
-        await (db.update(db.categories)..where((t) => t.id.isIn(ids))).write(
-          const CategoriesCompanion(isSynced: Value(true)),
-        );
+        for (final chunk in _chunks(ids)) {
+          await (db.update(db.categories)..where((t) => t.id.isIn(chunk))).write(
+            const CategoriesCompanion(isSynced: Value(true)),
+          );
+        }
       }
     });
   }

@@ -257,6 +257,8 @@ class SmsBridgeService {
       if (page.isEmpty) return 0;
       return await _enqueue(() => dao.importPage<int>(
         hashes: hashes,
+        receiptTimes: page.map((p) => p.$1.timestamp),
+        eventTimes: page.map((p) => p.$2.transaction?.timestamp).whereType<DateTime>(),
         run: (batchDao) async {
           var imported = 0;
           for (final (msg, result) in page) {

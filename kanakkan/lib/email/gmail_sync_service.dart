@@ -499,6 +499,7 @@ class GmailSyncService {
         await dao.importPage<void>(
           ownerScope: scopeHash,
           messageIds: parsed.keys,
+          eventTimes: parsed.values.map((r) => r.transaction?.timestamp).whereType<DateTime>(),
           hashes: parsed.values.map((r) => r.transaction)
               .whereType<ParsedEmailTransaction>().map(hashFor),
           run: (batchDao) async {
