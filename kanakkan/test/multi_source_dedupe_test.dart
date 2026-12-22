@@ -223,7 +223,7 @@ void main() {
     expect(updated.balancePaise, 90000);
   });
 
-  test('enforces canonical bank + exact last4 matching and persistent review queue',
+  test('enforces canonical bank + unique 3/4 digit matching and persistent review queue',
       () async {
     final ts = DateTime.utc(2026, 12, 21, 9, 30).toLocal();
     // Add an SBI account with the exact same last4 (1234)
@@ -243,7 +243,7 @@ void main() {
     );
     expect(wrongBank, EmailRecordOutcome.review);
 
-    // Partial suffix -> must route to review
+    // Fewer than three digits must still route to review
     final partialSuffix = await dao.recordEmailTransaction(
       bankName: 'HDFC Bank',
       type: 'debit',
@@ -251,7 +251,7 @@ void main() {
       payee: 'Coffee',
       timestamp: ts,
       dedupeHash: 'email:scope:partial',
-      last4: '234',
+      last4: '34',
     );
     expect(partialSuffix, EmailRecordOutcome.review);
 
