@@ -1,3 +1,4 @@
+import '../core/utils/bank_time.dart';
 import '../core/utils/currency_utils.dart';
 
 enum SmsParseStatus { parsed, ignored, unreadable }
@@ -12,6 +13,7 @@ class ParsedSmsTransaction {
   final String? upiVpa;
   final int? balancePaise;
   final DateTime timestamp;
+  final bool hasBankTime;
   final bool isSalaryCandidate;
   final bool isAtmWithdrawal;
 
@@ -25,6 +27,7 @@ class ParsedSmsTransaction {
     this.upiVpa,
     this.balancePaise,
     required this.timestamp,
+    this.hasBankTime = false,
     this.isSalaryCandidate = false,
     this.isAtmWithdrawal = false,
   });
@@ -163,6 +166,7 @@ class SmsParser {
         ? 'ATM Cash Withdrawal'
         : (_inferPayee(normalized, type) ?? upiVpa ?? bankName);
 
+    final at = BankTime.extractExplicitTransactionTimestamp(normalized);
     return SmsParseResult.parsed(
       ParsedSmsTransaction(
         bankName: bankName,
@@ -173,7 +177,8 @@ class SmsParser {
         upiRef: _extractFirst(_upiRefRegex, normalized),
         upiVpa: upiVpa,
         balancePaise: _extractPaise(_balanceRegex, normalized),
-        timestamp: receivedAt,
+        timestamp: at ?? receivedAt,
+        hasBankTime: at != null && !at.isAfter(receivedAt.add(const Duration(minutes: 5))),
         isSalaryCandidate:
             type == 'credit' && _salaryRegex.hasMatch(normalized),
         isAtmWithdrawal: isAtm,

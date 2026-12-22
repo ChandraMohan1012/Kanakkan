@@ -48,3 +48,12 @@ int? parseAdjustmentSignedPaise(String? note) {
       : 0;
   return sign * (rupees * 100 + paise);
 }
+
+bool isOwnMove(Transaction t) =>
+    t.payee == 'Own transfer' && (t.note ?? '').startsWith('own-transfer:');
+
+String transferLabel(Transaction t) {
+  final line = t.note!.split('\n').first;
+  final separator = line.indexOf(' | ');
+  return separator < 0 ? 'Own transfer' : 'Transfer • ${line.substring(separator + 3)}';
+}

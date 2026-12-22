@@ -63,7 +63,7 @@ void main() {
     test('strips HTML tags and parses Canara Bank credit email', () {
       const htmlBody = '''
         <html><head><style>body{font-family:Arial;}</style></head>
-        <body><div>Dear Customer,<br/>&#8377; 1,500.00 has been <b>credited</b> to your A/c XX5678 from Appa on 21-Dec-2026. Avl Bal Rs. 3,200.00</div></body>
+        <body><div>Dear Customer,<br/>&#8377; 1,500.00 has been <b>credited</b> to your A/c XX5678 from Appa on 21-Dec-2026 at 10:15 AM. Avl Bal Rs. 3,200.00</div></body>
         </html>
       ''';
       final res = parser.parse(

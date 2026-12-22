@@ -30,7 +30,8 @@ class HomeScreen extends ConsumerWidget {
     final rawRecentTxns =
         ref.watch(recentTransactionsProvider).asData?.value ?? const [];
     final recentTxns = rawRecentTxns
-        .where((t) => !isTransactionBalanceAdjustment(t))
+        .where((t) => !isTransactionBalanceAdjustment(t) &&
+            (!isOwnMove(t) || t.type == 'debit'))
         .toList();
     final summary = ref.watch(cycleSummaryProvider);
     final pendingLoans =
@@ -42,7 +43,7 @@ class HomeScreen extends ConsumerWidget {
     final cutoff = DateTime.now().subtract(const Duration(days: 7));
     Transaction? salaryCredit;
     for (final t in allTxns) {
-      if (t.isDeleted || t.type != 'credit' || t.amountPaise < 500000) {
+      if (isOwnMove(t) || t.isDeleted || t.type != 'credit' || t.amountPaise < 500000) {
         continue;
       }
       if (t.timestamp.isBefore(cutoff)) continue;
@@ -328,11 +329,11 @@ class HomeScreen extends ConsumerWidget {
                     child: ListTile(
                       onTap: () => TagTransactionSheet.show(context, txn),
                       title: Text(
-                        txn.payee,
+                        isOwnMove(txn) ? transferLabel(txn) : txn.payee,
                         style: const TextStyle(fontWeight: FontWeight.w600),
                       ),
                       subtitle: Text(
-                        switch (txn.type) {
+                        isOwnMove(txn) ? 'Transfer' : switch (txn.type) {
                           'credit' => 'Income',
                           'transfer' => 'Friend / Transfer',
                           _ => txn.bucket?.toUpperCase() ?? 'UNTAGGED',

@@ -119,7 +119,7 @@ void main() {
 
     final canara = (await dao.watchAccounts().first)
         .firstWhere((a) => a.name == 'Canara Bank');
-    expect(canara.balancePaise, 85000); // 90000 - 5000, NOT overwritten to 99000
+    expect(canara.balancePaise, 90000); // The verified newer balance already includes the old debit.
     expect(await dao.watchBalanceAdjustments().first, isEmpty);
   });
 

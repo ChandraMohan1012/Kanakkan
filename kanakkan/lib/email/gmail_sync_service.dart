@@ -486,6 +486,7 @@ class GmailSyncService {
           amountPaise: txn.amountPaise,
           payee: txn.payee,
           timestamp: txn.timestamp,
+          receivedAt: txn.receivedAt,
           dedupeHash: hash,
           last4: txn.last4,
           upiVpa: txn.upiVpa,

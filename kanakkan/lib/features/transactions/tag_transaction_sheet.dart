@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/utils/currency_utils.dart';
+import '../../core/utils/transaction_semantics.dart';
 import '../../data/local/app_database.dart';
 import '../../data/remote/feature_usage_tracker.dart';
 import '../../providers/ledger_providers.dart';
@@ -13,6 +14,34 @@ class TagTransactionSheet extends ConsumerStatefulWidget {
   const TagTransactionSheet({super.key, required this.transaction});
 
   static Future<void> show(BuildContext context, Transaction transaction) {
+    if (isOwnMove(transaction)) {
+      return showModalBottomSheet<void>(
+        context: context,
+        useSafeArea: true,
+        builder: (ctx) => Consumer(builder: (context, ref, _) {
+          final accounts = ref.watch(accountsProvider).asData?.value ?? const [];
+          final rows = ref.watch(allTransactionsProvider).asData?.value ?? const [];
+          final link = transaction.note!.split(' | ').first.split('\n').first;
+          final legs = rows.where((t) => !t.isDeleted &&
+              isOwnMove(t) && t.note!.startsWith(link)).toList()
+            ..sort((a, b) => b.type.compareTo(a.type));
+          return SafeArea(child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Text(transferLabel(transaction), style: Theme.of(context).textTheme.titleLarge),
+              Text(DateFormat('dd MMM yyyy, hh:mm a').format(transaction.timestamp)),
+              for (final leg in legs)
+                ListTile(
+                  leading: Text(leg.type == 'debit' ? 'From' : 'To'),
+                  title: Text(accounts.where((a) => a.id == leg.accountId).firstOrNull?.name ?? 'Archived'),
+                  trailing: Text(CurrencyUtils.formatPaise(leg.amountPaise, showDecimals: true)),
+                ),
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+            ]),
+          ));
+        }),
+      );
+    }
     return showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,

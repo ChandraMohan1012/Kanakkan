@@ -20,6 +20,11 @@ class BankSetupInput {
   });
 }
 
+class TransferAlert implements Exception {
+  final Transaction transaction;
+  const TransferAlert(this.transaction);
+}
+
 class LedgerDao {
   LedgerDao(this.db);
 
@@ -355,7 +360,51 @@ class LedgerDao {
     });
   }
 
-  Future<void> moveOwnMoney(String from, String to, int amount) async {
+  // Checkpoints travel with their source row through the existing ledger sync.
+  Future<DateTime?> latestBankTime(String accountId) async {
+    final rows = await (db.select(db.transactions)
+          ..where((t) => t.accountId.equals(accountId) &
+              t.source.equals('sms') &
+              t.note.contains('[bank-balance:'))
+          ..orderBy([(t) => OrderingTerm.desc(t.timestamp)])
+          ..limit(1))
+        .get();
+    return rows.firstOrNull?.timestamp;
+  }
+
+  Future<bool> _covered(String accountId, DateTime time) async {
+    final checkpoint = await latestBankTime(accountId);
+    return checkpoint != null && time.isBefore(checkpoint);
+  }
+
+  String _captureNote(String? label, int? balance, DateTime? receivedAt, DateTime recorded) =>
+      [
+        if (label != null) label,
+        if (balance != null) '[bank-balance:$balance]',
+        if (receivedAt != null) '[received:${receivedAt.toUtc().toIso8601String()}]',
+        '[recorded:${recorded.toUtc().toIso8601String()}]',
+      ].join(' ');
+
+  Future<List<Transaction>> _nearby(
+    String accountId, String type, int amount, DateTime at,
+  ) => (db.select(db.transactions)..where((t) =>
+      t.accountId.equals(accountId) & t.type.equals(type) &
+      t.amountPaise.equals(amount) & t.isDeleted.equals(false) &
+      t.timestamp.isBiggerOrEqualValue(at.subtract(const Duration(minutes: 3))) &
+      t.timestamp.isSmallerOrEqualValue(at.add(const Duration(minutes: 3)))))
+      .get();
+
+  Future<bool> _matchesTransfer(String id, String type, int amount, DateTime at) async {
+    final rows = await _nearby(id, type, amount, at);
+    return rows.any(isOwnMove);
+  }
+
+  Future<void> moveOwnMoney(String from, String to, int amount, {
+    DateTime? timestamp,
+    String? person,
+    String? memo,
+    Set<String> confirmedAlerts = const {},
+  }) async {
     if (from == to || amount <= 0) throw ArgumentError('Invalid transfer');
     await db.transaction(() async {
       final rows =
@@ -367,9 +416,37 @@ class LedgerDao {
               ))
               .get();
       if (rows.length != 2) throw StateError('Account unavailable');
-      final link = 'own-transfer:${_uuid.v4()}';
-      final at = DateTime.now();
+      final detail = [person, memo].whereType<String>()
+          .map((s) => s.trim()).where((s) => s.isNotEmpty).join(' • ');
+      final link = 'own-transfer:${_uuid.v4()}${detail.isEmpty ? '' : ' | $detail'}';
+      final at = timestamp ?? DateTime.now();
+      final reused = <String>{};
       for (final out in [true, false]) {
+        final id = out ? from : to;
+        final direction = out ? 'debit' : 'credit';
+        final candidates = (await _nearby(id, direction, amount, at))
+            .where((t) => t.source == 'sms' || t.source == 'gpay').toList();
+        if (candidates.length > 1) {
+          throw StateError('Multiple matching alerts. Check the transfer time.');
+        }
+        if (candidates.isNotEmpty) {
+          final alert = candidates.single;
+          if (isOwnMove(alert)) throw StateError('Already linked to a transfer');
+          if (!confirmedAlerts.contains(alert.id)) {
+            throw TransferAlert(alert);
+          }
+          reused.add(alert.id);
+          await (db.update(db.transactions)..where((t) => t.id.equals(alert.id)))
+              .write(TransactionsCompanion(
+                payee: const Value('Own transfer'),
+                note: Value('$link\n${alert.note ?? ''}'),
+                bucket: const Value(null),
+                categoryId: const Value(null),
+                updatedAt: Value(DateTime.now()),
+                isSynced: const Value(false),
+              ));
+          continue;
+        }
         await addTransaction(
           accountId: out ? from : to,
           type: out ? 'debit' : 'credit',
@@ -379,6 +456,7 @@ class LedgerDao {
           timestamp: at,
         );
       }
+      if (!reused.containsAll(confirmedAlerts)) throw StateError('Alert changed. Retry.');
     });
   }
 
@@ -388,7 +466,7 @@ class LedgerDao {
       final rows =
           await (db.select(db.transactions)..where(
                 (t) =>
-                    t.note.equals(link) &
+                    t.note.like('${link.split('\n').first.split(' | ').first}%') &
                     t.payee.equals('Own transfer') &
                     t.isDeleted.equals(false),
               ))
@@ -447,6 +525,7 @@ class LedgerDao {
     }
 
     await db.transaction(() async {
+      final covered = await _covered(accountId, txnTime);
       await db
           .into(db.transactions)
           .insert(
@@ -469,7 +548,7 @@ class LedgerDao {
       final account = await (db.select(
         db.accounts,
       )..where((a) => a.id.equals(accountId))).getSingleOrNull();
-      if (account != null) {
+      if (account != null && !covered) {
         final delta = type == 'debit' ? -amountPaise : amountPaise;
         await (db.update(
           db.accounts,
@@ -603,7 +682,8 @@ class LedgerDao {
           final newDelta = _transactionBalanceDelta(
             leg.copyWith(amountPaise: nextAmountPaise),
           );
-          final diff = newDelta - oldDelta;
+          final diff = await _covered(leg.accountId, leg.timestamp)
+              ? 0 : newDelta - oldDelta;
           final acc = await (db.select(
             db.accounts,
           )..where((a) => a.id.equals(leg.accountId))).getSingleOrNull();
@@ -634,8 +714,12 @@ class LedgerDao {
       final nextPayee = (cleanDisplay != null && cleanDisplay.isNotEmpty)
           ? cleanDisplay
           : existing.payee;
-      final oldImpact = _transactionBalanceDelta(existing);
-      final newImpact = _transactionBalanceDelta(
+      final alreadyIncluded = (existing.note ?? '').startsWith('[balance-included]') ||
+          await _covered(existing.accountId, existing.timestamp);
+      final oldImpact = alreadyIncluded ? 0 : _transactionBalanceDelta(existing);
+      final skipNew = accountId == null || accountId == existing.accountId
+          ? alreadyIncluded : await _covered(accountId, existing.timestamp);
+      final newImpact = skipNew ? 0 : _transactionBalanceDelta(
         existing.copyWith(
           type: nextType,
           amountPaise: nextAmountPaise,
@@ -822,7 +906,8 @@ class LedgerDao {
         ),
       );
 
-      if (!reverseBalance) return;
+      if (!reverseBalance || (txn.note ?? '').startsWith('[balance-included]') ||
+          await _covered(txn.accountId, txn.timestamp)) return;
 
       final account = await (db.select(
         db.accounts,
@@ -1336,6 +1421,7 @@ class LedgerDao {
     required String dedupeHash,
     String? last4,
     String? upiVpa,
+    DateTime? receivedAt,
     int? reportedBalancePaise,
     bool isAtmWithdrawal = false,
   }) {
@@ -1349,6 +1435,7 @@ class LedgerDao {
       rawSms: rawSms,
       last4: last4,
       upiVpa: upiVpa,
+      receivedAt: receivedAt,
       reportedBalancePaise: reportedBalancePaise,
       isAtmWithdrawal: isAtmWithdrawal,
       crossSourceWindow: const Duration(minutes: 3),
@@ -1369,6 +1456,7 @@ class LedgerDao {
     required String dedupeHash,
     String? last4,
     String? upiVpa,
+    DateTime? receivedAt,
     int? reportedBalancePaise,
     bool isAtmWithdrawal = false,
     DateTime? minTrackingAt,
@@ -1390,6 +1478,9 @@ class LedgerDao {
         return EmailRecordOutcome.beforeCutoff;
       }
 
+      if (await _matchesTransfer(matchedAccount.id, type, amountPaise, timestamp)) {
+        return EmailRecordOutcome.review;
+      }
       final windowStart = timestamp.subtract(const Duration(minutes: 5));
       final windowEnd = timestamp.add(const Duration(minutes: 5));
       final recentSame =
@@ -1441,8 +1532,9 @@ class LedgerDao {
               .getSingleOrNull();
 
       final delta = type == 'debit' ? -amountPaise : amountPaise;
-      final expectedBalance = matchedAccount.balancePaise + delta;
-      final nextBalance = newerTxn != null
+      final covered = await _covered(matchedAccount.id, timestamp);
+      final expectedBalance = matchedAccount.balancePaise + (covered ? 0 : delta);
+      final nextBalance = newerTxn != null || covered
           ? expectedBalance
           : (reportedBalancePaise ?? expectedBalance);
 
@@ -1456,7 +1548,7 @@ class LedgerDao {
         ),
       );
 
-      if (newerTxn == null &&
+      if (!covered && newerTxn == null &&
           reportedBalancePaise != null &&
           matchedAccount.balancePaise > 0) {
         final drift = reportedBalancePaise - expectedBalance;
@@ -1547,7 +1639,7 @@ class LedgerDao {
               categoryId: Value(matchedRule?.categoryId),
               bucket: Value(resolved.bucket),
               source: 'sms',
-              note: Value('Gmail alert ($bankName)'),
+              note: Value(_captureNote('Gmail alert ($bankName)', reportedBalancePaise, receivedAt, now)),
               upiVpa: Value(upiVpa),
               dedupeHash: Value(dedupeHash),
               timestamp: timestamp,
@@ -1718,6 +1810,7 @@ class LedgerDao {
     String? note,
     String? last4,
     String? upiVpa,
+    DateTime? receivedAt,
     int? reportedBalancePaise,
     bool isAtmWithdrawal = false,
   }) async {
@@ -1733,6 +1826,11 @@ class LedgerDao {
       if (matchedAccount == null) return false;
       final accountId = matchedAccount.id;
 
+      if (await _matchesTransfer(accountId, type, amountPaise, timestamp)) {
+        await _queueMatch(hash: dedupeHash, source: 'sms', type: type,
+            amountPaise: amountPaise, timestamp: timestamp, payee: payee);
+        return false;
+      }
       // Cross-source dedupe: if another capture channel already logged the same
       // amount+type within the window with a compatible payee/VPA, skip duplicate.
       final windowStart = timestamp.subtract(crossSourceWindow);
@@ -1772,8 +1870,9 @@ class LedgerDao {
               .getSingleOrNull();
 
       final delta = type == 'debit' ? -amountPaise : amountPaise;
-      final expectedBalance = matchedAccount.balancePaise + delta;
-      final nextBalance = newerTxn != null
+      final covered = await _covered(matchedAccount.id, timestamp);
+      final expectedBalance = matchedAccount.balancePaise + (covered ? 0 : delta);
+      final nextBalance = newerTxn != null || covered
           ? expectedBalance
           : (reportedBalancePaise ?? expectedBalance);
       await (db.update(
@@ -1788,7 +1887,7 @@ class LedgerDao {
 
       // Dual-sensor drift heal: record an idempotent audit transfer only for
       // latest-in-order balance observations.
-      if (newerTxn == null &&
+      if (!covered && newerTxn == null &&
           reportedBalancePaise != null &&
           matchedAccount.balancePaise > 0) {
         final drift = reportedBalancePaise - expectedBalance;
@@ -1884,7 +1983,7 @@ class LedgerDao {
               categoryId: Value(categoryId),
               bucket: Value(bucket),
               source: 'sms',
-              note: Value(note),
+              note: Value(_captureNote(note, reportedBalancePaise, receivedAt, now)),
               upiVpa: Value(upiVpa),
               rawSms: Value(rawSms),
               dedupeHash: Value(dedupeHash),
@@ -1961,13 +2060,19 @@ class LedgerDao {
       targetAccount ??=
           accounts.where((a) => !a.isCash).firstOrNull ?? accounts.firstOrNull;
       if (targetAccount == null) return false;
+      if (await _matchesTransfer(targetAccount.id, type, amountPaise, timestamp)) {
+        await _queueMatch(hash: dedupeHash, source: 'gpay', type: type,
+            amountPaise: amountPaise, timestamp: timestamp, payee: payee);
+        return false;
+      }
 
       final delta = type == 'debit' ? -amountPaise : amountPaise;
       await (db.update(
         db.accounts,
       )..where((a) => a.id.equals(targetAccount!.id))).write(
         AccountsCompanion(
-          balancePaise: Value(targetAccount.balancePaise + delta),
+          balancePaise: Value(targetAccount.balancePaise +
+                (await _covered(targetAccount.id, timestamp) ? 0 : delta)),
           updatedAt: Value(now),
           isSynced: const Value(false),
         ),

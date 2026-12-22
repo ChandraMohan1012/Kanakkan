@@ -22,7 +22,7 @@ from cfo_engine import (
     forecast_wealth_comparison,
 )
 from supabase_loader import authenticate_user, fetch_real_user_snapshot
-from train import _is_balance_adjustment, build_feature_text, ensure_model, train_and_verify
+from train import _is_balance_adjustment, _is_own_transfer, build_feature_text, ensure_model, train_and_verify
 
 app = FastAPI(title="Kanakkan CFO", version="1.0.0")
 MAX_REQUEST_BYTES = 65536
@@ -267,7 +267,7 @@ def api_snapshot(
         cycle = active_cycles[0] if active_cycles else (snap.salary_cycles[0] if snap.salary_cycles else None)
         salary_inr = round(int(cycle["salary_amount_paise"]) / 100.0, 2) if cycle else 0.0
         goal_inr = round(int(cycle["savings_goal_paise"]) / 100.0, 2) if cycle else 0.0
-        visible_txns = [t for t in snap.transactions if not _is_balance_adjustment(t)]
+        visible_txns = [t for t in snap.transactions if not _is_balance_adjustment(t) and not _is_own_transfer(t)]
         saving_txns_inr = round(
             sum(
                 int(t.get("amount_paise", 0))
@@ -474,7 +474,7 @@ def api_monitor(
     # 3. Data-based feature activity (free signal from existing tables)
     src_counts: dict[str, int] = {}
     untagged_debits = 0
-    non_adj_txns = [t for t in snap.transactions if not _is_balance_adjustment(t)]
+    non_adj_txns = [t for t in snap.transactions if not _is_balance_adjustment(t) and not _is_own_transfer(t)]
     for t in non_adj_txns:
         src = str(t.get("source") or "unknown")
         src_counts[src] = src_counts.get(src, 0) + 1

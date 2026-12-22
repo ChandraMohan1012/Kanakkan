@@ -1,3 +1,4 @@
+import '../core/utils/bank_time.dart';
 import '../core/constants/bank_catalog.dart';
 import '../sms/sms_parser.dart';
 
@@ -103,35 +104,6 @@ class BankEmailParser {
 
   static final RegExp _mailboxRegex = RegExp(
     r'([A-Za-z0-9.!#$%&*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)',
-  );
-
-  static final RegExp _isoTimestampRegex = RegExp(
-    r'\b(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})(?::(\d{2}))?(Z|[+-]\d{2}:?\d{2})?\b',
-  );
-
-  static final RegExp _numericDateTimeRegex = RegExp(
-    r'\b(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})(?:\s+(?:at\s+)?(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?\b',
-    caseSensitive: false,
-  );
-
-  static const _months = <String, int>{
-    'jan': 1,
-    'feb': 2,
-    'mar': 3,
-    'apr': 4,
-    'may': 5,
-    'jun': 6,
-    'jul': 7,
-    'aug': 8,
-    'sep': 9,
-    'oct': 10,
-    'nov': 11,
-    'dec': 12,
-  };
-
-  static final RegExp _namedDateTimeRegex = RegExp(
-    r'\b(\d{1,2})[-\s](Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[-\s,]*(20\d{2}|\d{2})(?:\s+(?:at\s+)?(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?\b',
-    caseSensitive: false,
   );
 
   /// Strips HTML markup and normalizes whitespace into readable text.
@@ -253,69 +225,8 @@ class BankEmailParser {
 
   /// Parses an explicit Indian bank transaction date/time from email text.
   /// Confirmed Indian local times are interpreted in IST (UTC+05:30).
-  static DateTime? extractExplicitTransactionTimestamp(String text) {
-    final isoMatch = _isoTimestampRegex.firstMatch(text);
-    if (isoMatch != null) {
-      final parsed = DateTime.tryParse(isoMatch.group(0)!);
-      if (parsed != null) return parsed.toLocal();
-    }
-
-    DateTime? buildIst(
-      int year,
-      int month,
-      int day,
-      int hour,
-      int minute,
-      int second,
-    ) {
-      if (year < 2000 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
-        return null;
-      }
-      if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) {
-        return null;
-      }
-      // Construct IST (UTC+05:30) and convert to local DateTime.
-      final utc = DateTime.utc(year, month, day, hour, minute, second)
-          .subtract(const Duration(hours: 5, minutes: 30));
-      return utc.toLocal();
-    }
-
-    int resolveHour(int rawHour, String? amPm) {
-      if (amPm == null) return rawHour;
-      final upper = amPm.toUpperCase();
-      if (upper == 'PM' && rawHour < 12) return rawHour + 12;
-      if (upper == 'AM' && rawHour == 12) return 0;
-      return rawHour;
-    }
-
-    final namedMatch = _namedDateTimeRegex.firstMatch(text);
-    if (namedMatch != null) {
-      final day = int.parse(namedMatch.group(1)!);
-      final month = _months[namedMatch.group(2)!.toLowerCase()]!;
-      final rawYear = int.parse(namedMatch.group(3)!);
-      final year = rawYear < 100 ? 2000 + rawYear : rawYear;
-      final rawHour = int.tryParse(namedMatch.group(4) ?? '') ?? 12;
-      final minute = int.tryParse(namedMatch.group(5) ?? '') ?? 0;
-      final second = int.tryParse(namedMatch.group(6) ?? '') ?? 0;
-      final hour = resolveHour(rawHour, namedMatch.group(7));
-      return buildIst(year, month, day, hour, minute, second);
-    }
-
-    final numMatch = _numericDateTimeRegex.firstMatch(text);
-    if (numMatch != null) {
-      final day = int.parse(numMatch.group(1)!);
-      final month = int.parse(numMatch.group(2)!);
-      final rawYear = int.parse(numMatch.group(3)!);
-      final year = rawYear < 100 ? 2000 + rawYear : rawYear;
-      final rawHour = int.tryParse(numMatch.group(4) ?? '') ?? 12;
-      final minute = int.tryParse(numMatch.group(5) ?? '') ?? 0;
-      final second = int.tryParse(numMatch.group(6) ?? '') ?? 0;
-      final hour = resolveHour(rawHour, numMatch.group(7));
-      return buildIst(year, month, day, hour, minute, second);
-    }
-
-    return null;
-  }
+  static DateTime? extractExplicitTransactionTimestamp(String text) =>
+      BankTime.extractExplicitTransactionTimestamp(text);
 
   EmailParseResult parse({
     required String messageId,
@@ -416,7 +327,7 @@ class BankEmailParser {
       );
     }
 
-    if (explicitTs == null) {
+    if (explicitTs == null || explicitTs.isAfter(receivedAt.add(const Duration(minutes: 5)))) {
       return EmailParseResult.review(
         'Missing or ambiguous transaction date',
         candidate: candidate,

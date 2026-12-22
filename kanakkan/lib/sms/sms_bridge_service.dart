@@ -197,7 +197,7 @@ class SmsBridgeService {
         ) {
           if (event is Map) {
             final msg = RawSmsMessage.fromMap(event);
-            _enqueue(() => processIncomingSms(msg));
+            _enqueue(() => processIncomingSms(msg, minTimestamp: minTimestamp));
           }
         }, onError: (_) {});
       } on MissingPluginException {
@@ -272,7 +272,7 @@ class SmsBridgeService {
   }
 
   /// Parses and persists a single SMS. Returns true if a new transaction was saved.
-  Future<bool> processIncomingSms(RawSmsMessage sms) async {
+  Future<bool> processIncomingSms(RawSmsMessage sms, {DateTime? minTimestamp}) async {
     final result = parser.parse(
       sender: sms.sender,
       body: sms.body,
@@ -294,6 +294,15 @@ class SmsBridgeService {
     }
 
     final txn = result.transaction!;
+    if (!txn.hasBankTime) {
+      await dao.saveUnreadableSms(
+        sender: sms.sender,
+        body: sms.body,
+        receivedAt: sms.timestamp,
+      );
+      return false;
+    }
+    if (minTimestamp != null && txn.timestamp.isBefore(minTimestamp)) return false;
     final hash = DedupeEngine.computeHash(
       type: txn.type,
       amountPaise: txn.amountPaise,
@@ -309,6 +318,7 @@ class SmsBridgeService {
       amountPaise: txn.amountPaise,
       payee: txn.payee,
       timestamp: txn.timestamp,
+      receivedAt: sms.timestamp,
       rawSms: sms.body,
       dedupeHash: hash,
       last4: txn.last4,

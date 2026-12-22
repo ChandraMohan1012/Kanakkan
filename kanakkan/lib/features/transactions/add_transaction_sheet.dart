@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/utils/currency_utils.dart';
 import '../../providers/ledger_providers.dart';
+import '../../data/local/daos/ledger_dao.dart' show TransferAlert;
 
 class AddTransactionSheet extends ConsumerStatefulWidget {
   const AddTransactionSheet({super.key});
@@ -24,7 +25,7 @@ class AddTransactionSheet extends ConsumerStatefulWidget {
       _AddTransactionSheetState();
 }
 
-enum _EntryKind { spend, income, salary, friend }
+enum _EntryKind { spend, income, transfer, salary, friend }
 
 class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
   final _formKey = GlobalKey<FormState>();
@@ -38,6 +39,7 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
   String? _selectedAccountId;
   String _selectedBucket = 'need';
   String? _selectedCategoryId;
+  String? _destination;
   bool _savePayeeRule = true;
   String _friendDirection = 'lent';
   bool _isPreAppLoan = false;
@@ -153,6 +155,7 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
   }
 
   Future<void> _save() async {
+    if (_isSaving) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
     final accounts = ref.read(accountsProvider).asData?.value ?? const [];
     if (accounts.isEmpty) return;
@@ -175,7 +178,35 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
       final dao = ref.read(ledgerDaoProvider);
       final activeCycle = ref.read(activeCycleProvider).asData?.value;
 
-      if (_kind == _EntryKind.salary) {
+      if (_kind == _EntryKind.transfer) {
+        final to = _destination;
+        if (to == null || to == accountId) throw StateError('Choose a different account');
+        final confirmed = <String>{};
+        while (mounted) {
+          try {
+            await dao.moveOwnMoney(accountId, to, amountPaise,
+                timestamp: txnTimestamp, person: _payeeController.text,
+                memo: _noteController.text, confirmedAlerts: confirmed);
+            break;
+          } on TransferAlert catch (match) {
+            if (!mounted) return;
+            final row = match.transaction;
+            final reuse = await showDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                title: const Text('Use existing bank entry?'),
+                content: Text('${row.payee} • ${row.type} • ${CurrencyUtils.formatPaise(row.amountPaise, showDecimals: true)}\n${row.timestamp.toLocal()}\nLink this entry without counting it twice?'),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                  FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Link entry')),
+                ],
+              ),
+            );
+            if (reuse != true || !mounted) return;
+            confirmed.add(row.id);
+          }
+        }
+      } else if (_kind == _EntryKind.salary) {
         final nextMonth = DateTime(
           txnTimestamp.year,
           txnTimestamp.month + 1,
@@ -289,6 +320,7 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                         'Income',
                         Icons.arrow_downward_rounded,
                       ),
+                      (_EntryKind.transfer, 'Transfer', Icons.swap_horiz),
                       (_EntryKind.salary, 'Salary', Icons.payments_outlined),
                       (_EntryKind.friend, 'Friend', Icons.handshake_outlined),
                     ])
@@ -339,18 +371,20 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                 textCapitalization: TextCapitalization.words,
                 decoration: InputDecoration(
                   labelText: switch (_kind) {
+                    _EntryKind.transfer => 'Person (optional)',
                     _EntryKind.spend => 'Paid to / For',
                     _EntryKind.friend => 'Friend Name',
                     _ => 'Source',
                   },
                   hintText: switch (_kind) {
+                    _EntryKind.transfer => 'e.g., Raj',
                     _EntryKind.spend => 'e.g., Chai, Swiggy, Rent',
                     _EntryKind.friend => 'e.g., Ravi, Karthik',
                     _ => 'e.g., Company, Freelance',
                   },
                 ),
                 validator: (value) {
-                  if (_kind != _EntryKind.salary &&
+                  if (_kind != _EntryKind.salary && _kind != _EntryKind.transfer &&
                       (value == null || value.trim().isEmpty)) {
                     return _kind == _EntryKind.friend
                         ? 'Please enter friend name'
@@ -364,7 +398,7 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                   !(_kind == _EntryKind.friend && _isPreAppLoan))
                 DropdownButtonFormField<String>(
                   initialValue: effectiveAccountId,
-                  decoration: const InputDecoration(labelText: 'Account'),
+                  decoration: InputDecoration(labelText: _kind == _EntryKind.transfer ? 'From account' : 'Account'),
                   items: accounts
                       .map(
                         (a) => DropdownMenuItem(
@@ -377,8 +411,29 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                         ),
                       )
                       .toList(),
-                  onChanged: (val) => setState(() => _selectedAccountId = val),
+                  onChanged: (val) => setState(() {
+                    _selectedAccountId = val;
+                    if (_destination == val) _destination = null;
+                  }),
                 ),
+              if (_kind == _EntryKind.transfer) ...[
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  key: ValueKey(effectiveAccountId),
+                  initialValue: _destination,
+                  decoration: const InputDecoration(labelText: 'To account'),
+                  items: [
+                    for (final a in accounts)
+                      if (a.id != effectiveAccountId)
+                        DropdownMenuItem(value: a.id, child: Text(
+                          a.last4 == null ? a.name : '${a.name} (••${a.last4})',
+                        )),
+                  ],
+                  validator: (v) => v == null ? 'Select another account' : null,
+                  onChanged: (v) => setState(() => _destination = v),
+                ),
+                const Text('Transfers between your accounts do not count as income or spending.'),
+              ],
               const SizedBox(height: 12),
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -560,7 +615,7 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                     : Text(
                         _kind == _EntryKind.salary
                             ? 'Log Salary & Start Cycle'
-                            : 'Save Entry',
+                            : _kind == _EntryKind.transfer ? 'Save Transfer' : 'Save Entry',
                       ),
               ),
             ],

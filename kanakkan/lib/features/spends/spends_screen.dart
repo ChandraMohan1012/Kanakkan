@@ -38,9 +38,11 @@ class _SpendsScreenState extends ConsumerState<SpendsScreen> {
 
     final filtered = transactions.where((t) {
       if (_query.isNotEmpty &&
-          !t.payee.toLowerCase().contains(_query.toLowerCase())) {
+          !(isOwnMove(t) ? transferLabel(t) : t.payee).toLowerCase().contains(_query.toLowerCase())) {
         return false;
       }
+      if (isOwnMove(t)) return (_filter == 'all' || _filter == 'transfers') && t.type == 'debit';
+      if (_filter == 'transfers') return false;
       switch (_filter) {
         case 'need':
           return t.type == 'debit' && t.bucket == 'need';
@@ -58,6 +60,7 @@ class _SpendsScreenState extends ConsumerState<SpendsScreen> {
     }).toList();
 
     final filteredTotalPaise = filtered.fold<int>(0, (sum, t) {
+      if (isOwnMove(t)) return _filter == 'transfers' ? sum + t.amountPaise : sum;
       if (_filter == 'income') return sum + t.amountPaise;
       return t.type == 'debit' ? sum + t.amountPaise : sum;
     });
@@ -99,6 +102,7 @@ class _SpendsScreenState extends ConsumerState<SpendsScreen> {
                   ('saving', 'Saving'),
                   ('untagged', 'Untagged'),
                   ('income', 'Income'),
+                  ('transfers', 'Transfers'),
                 ])
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
@@ -153,11 +157,11 @@ class _SpendsScreenState extends ConsumerState<SpendsScreen> {
                         child: ListTile(
                           onTap: () => TagTransactionSheet.show(context, txn),
                           title: Text(
-                            txn.payee,
+                            isOwnMove(txn) ? transferLabel(txn) : txn.payee,
                             style: const TextStyle(fontWeight: FontWeight.w600),
                           ),
                           subtitle: Text(
-                            '${txn.type == 'credit' ? 'INCOME' : (txn.bucket ?? 'UNTAGGED').toUpperCase()} • ${dateFmt.format(txn.timestamp)}',
+                            '${isOwnMove(txn) ? 'TRANSFER' : txn.type == 'credit' ? 'INCOME' : (txn.bucket ?? 'UNTAGGED').toUpperCase()} • ${dateFmt.format(txn.timestamp)}',
                           ),
                           trailing: Text(
                             CurrencyUtils.formatPaise(
