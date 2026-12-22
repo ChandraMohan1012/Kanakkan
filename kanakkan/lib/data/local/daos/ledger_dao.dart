@@ -560,6 +560,7 @@ class LedgerDao {
     bool savePayeeRule = false,
     String? accountId,
     int? amountPaise,
+    String? type,
   }) async {
     if (amountPaise != null && amountPaise <= 0) {
       throw ArgumentError.value(
@@ -578,6 +579,13 @@ class LedgerDao {
         throw StateError('Transaction not found');
       }
 
+      final nextType = type ?? existing.type;
+      if (nextType != existing.type &&
+          (!{'debit', 'credit'}.contains(nextType) ||
+              !{'debit', 'credit'}.contains(existing.type) ||
+              (existing.note ?? '').startsWith('own-transfer:'))) {
+        throw ArgumentError('Only ordinary debits and credits can switch type');
+      }
       final nextAmountPaise = amountPaise ?? existing.amountPaise;
       final isOwnTransfer =
           (existing.note ?? '').startsWith('own-transfer:') &&
@@ -628,7 +636,11 @@ class LedgerDao {
           : existing.payee;
       final oldImpact = _transactionBalanceDelta(existing);
       final newImpact = _transactionBalanceDelta(
-        existing.copyWith(amountPaise: nextAmountPaise, payee: nextPayee),
+        existing.copyWith(
+          type: nextType,
+          amountPaise: nextAmountPaise,
+          payee: nextPayee,
+        ),
       );
 
       String? nextAccountId;
@@ -687,9 +699,12 @@ class LedgerDao {
               ? Value(nextAccountId)
               : const Value.absent(),
           amountPaise: Value(nextAmountPaise),
-          bucket: existing.type == 'transfer'
-              ? Value(existing.bucket)
-              : Value(bucket),
+          type: Value(nextType),
+          bucket: Value(switch (nextType) {
+            'transfer' => existing.bucket,
+            'credit' => 'income',
+            _ => bucket,
+          }),
           categoryId: Value(categoryId),
           payee: cleanDisplay != null && cleanDisplay.isNotEmpty
               ? Value(cleanDisplay)
@@ -703,6 +718,7 @@ class LedgerDao {
           ? rulePattern!.trim()
           : cleanDisplay;
       if (savePayeeRule &&
+          nextType == 'debit' &&
           patternSource != null &&
           patternSource.isNotEmpty &&
           cleanDisplay != null &&
