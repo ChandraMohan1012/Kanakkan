@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/utils/currency_utils.dart';
 import '../../providers/ledger_providers.dart';
+import '../../providers/optimistic.dart';
 
 class SalaryGoalSheet extends ConsumerStatefulWidget {
   const SalaryGoalSheet({super.key});
@@ -74,13 +75,16 @@ class _SalaryGoalSheetState extends ConsumerState<SalaryGoalSheet> {
 
     setState(() => _isSaving = true);
     try {
-      await ref.read(ledgerDaoProvider).startSalaryCycle(
+      final pending = previewSave(context, ref, 'cycle:salary',
+          'Salary • ${CurrencyUtils.formatPaise(salaryPaise)}',
+          () => ref.read(ledgerDaoProvider).startSalaryCycle(
             salaryAmountPaise: salaryPaise,
             savingsGoalPaise: goalPaise < 0 ? 0 : goalPaise,
             startDate: _startDate,
             expectedEndDate: _endDate,
-          );
-      if (mounted) Navigator.of(context).pop();
+          ));
+      Navigator.of(context).pop();
+      await pending;
     } finally {
       if (mounted) setState(() => _isSaving = false);
     }

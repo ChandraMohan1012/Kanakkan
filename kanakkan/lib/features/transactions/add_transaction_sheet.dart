@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/utils/currency_utils.dart';
 import '../../providers/ledger_providers.dart';
+import '../../providers/optimistic.dart';
 import '../../data/local/daos/ledger_dao.dart' show TransferAlert;
 
 class AddTransactionSheet extends ConsumerStatefulWidget {
@@ -206,7 +207,13 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
             confirmed.add(row.id);
           }
         }
-      } else if (_kind == _EntryKind.salary) {
+      } else {
+        final name = _payeeController.text.trim();
+        final note = _noteController.text;
+        final label = '${name.isEmpty ? _kind.name : name} • ${CurrencyUtils.formatPaise(amountPaise, showDecimals: true)}';
+        final pending = previewSave(context, ref, 'entry:new:${DateTime.now().microsecondsSinceEpoch}', label, () async {
+        if (_kind == _EntryKind.salary) {
+          await dao.db.transaction(() async {
         final nextMonth = DateTime(
           txnTimestamp.year,
           txnTimestamp.month + 1,
@@ -222,21 +229,20 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
           accountId: accountId,
           type: 'credit',
           amountPaise: amountPaise,
-          payee: _payeeController.text.trim().isEmpty
-              ? 'Salary'
-              : _payeeController.text.trim(),
-          note: _noteController.text,
+          payee: name.isEmpty ? 'Salary' : name,
+          note: note,
           source: 'manual',
           timestamp: txnTimestamp,
         );
+        });
       } else if (_kind == _EntryKind.friend) {
         await dao.addFriendLoan(
-          personName: _payeeController.text.trim(),
+          personName: name,
           direction: _friendDirection,
           amountPaise: amountPaise,
           accountId: _isPreAppLoan ? null : accountId,
           adjustAccountBalance: !_isPreAppLoan,
-          note: _noteController.text,
+          note: note,
           timestamp: txnTimestamp,
         );
       } else {
@@ -245,15 +251,20 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
           accountId: accountId,
           type: isDebit ? 'debit' : 'credit',
           amountPaise: amountPaise,
-          payee: _payeeController.text.trim(),
+          payee: name,
           cycleId: activeCycle?.id,
           categoryId: _selectedCategoryId,
           bucket: isDebit ? _selectedBucket : 'income',
-          note: _noteController.text,
+          note: note,
           source: 'manual',
           timestamp: txnTimestamp,
           savePayeeRule: isDebit && _savePayeeRule,
         );
+      }
+        });
+        Navigator.of(context).pop();
+        await pending;
+        return;
       }
 
       if (mounted) Navigator.of(context).pop();

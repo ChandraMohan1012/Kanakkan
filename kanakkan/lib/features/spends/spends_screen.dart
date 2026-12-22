@@ -6,7 +6,17 @@ import '../../core/utils/currency_utils.dart';
 import '../../core/utils/transaction_semantics.dart';
 import '../../core/widgets/skeleton_widgets.dart';
 import '../../providers/ledger_providers.dart';
+import '../../providers/optimistic.dart';
 import '../transactions/tag_transaction_sheet.dart';
+
+// Normalise once per ledger emission rather than on every search keystroke.
+final _searchText = Provider<Map<String, String>>((ref) {
+  final rows = ref.watch(allTransactionsProvider).asData?.value ?? const [];
+  return {
+    for (final t in rows)
+      t.id: (isOwnMove(t) ? transferLabel(t) : t.payee).toLowerCase(),
+  };
+});
 
 class SpendsScreen extends ConsumerStatefulWidget {
   const SpendsScreen({super.key});
@@ -36,9 +46,13 @@ class _SpendsScreenState extends ConsumerState<SpendsScreen> {
         .toList();
     final dateFmt = DateFormat('dd MMM, hh:mm a');
 
+    final search = ref.watch(_searchText);
+    final needle = _query.toLowerCase();
+    final drafts = ref.watch(draftsProvider);
     final filtered = transactions.where((t) {
+      if (drafts.containsKey('entry:${t.id}')) return false;
       if (_query.isNotEmpty &&
-          !(isOwnMove(t) ? transferLabel(t) : t.payee).toLowerCase().contains(_query.toLowerCase())) {
+          !(search[t.id] ?? '').contains(needle)) {
         return false;
       }
       if (isOwnMove(t)) return (_filter == 'all' || _filter == 'transfers') && t.type == 'debit';
@@ -135,6 +149,7 @@ class _SpendsScreenState extends ConsumerState<SpendsScreen> {
               ],
             ),
           ),
+          const PendingRows('entry:'),
           Expanded(
             child: (txnsAsync.isLoading && !txnsAsync.hasValue)
                 ? const ListSkeletonScreen()

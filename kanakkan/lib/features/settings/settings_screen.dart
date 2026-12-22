@@ -14,6 +14,7 @@ import '../../data/local/app_database.dart';
 import '../../data/local/daos/ledger_dao.dart';
 import '../../email/gmail_sync_service.dart' show GmailSyncService;
 import '../../providers/ledger_providers.dart';
+import '../../providers/optimistic.dart';
 import '../../providers/theme_provider.dart';
 import '../cycles/salary_goal_sheet.dart';
 import '../onboarding/widgets/bank_setup_guide_sheet.dart';
@@ -54,8 +55,10 @@ class SettingsScreen extends ConsumerWidget {
       ),
     );
 
-    if (saved == true && ctrl.text.trim().isNotEmpty) {
-      await ref.read(ledgerDaoProvider).updateUserName(ctrl.text.trim());
+    if (saved == true && ctrl.text.trim().isNotEmpty && context.mounted) {
+      final name = ctrl.text.trim();
+      await previewSave(context, ref, 'profile', name,
+          () => ref.read(ledgerDaoProvider).updateUserName(name));
     }
     ctrl.dispose();
   }
@@ -153,14 +156,15 @@ class SettingsScreen extends ConsumerWidget {
       ),
     );
 
-    if (saved == true && nameCtrl.text.trim().isNotEmpty) {
-      await ref.read(ledgerDaoProvider).addAccount(
+    if (saved == true && nameCtrl.text.trim().isNotEmpty && context.mounted) {
+      await previewSave(context, ref, 'bank:new', nameCtrl.text.trim(),
+          () => ref.read(ledgerDaoProvider).addAccount(
             BankSetupInput(
               name: nameCtrl.text.trim(),
               last4: last4Ctrl.text.trim().isEmpty ? null : last4Ctrl.text.trim(),
               balancePaise: CurrencyUtils.parseRupeesToPaise(balCtrl.text),
             ),
-          );
+          ));
     }
 
     nameCtrl.dispose();
@@ -240,22 +244,25 @@ class SettingsScreen extends ConsumerWidget {
       ),
     );
 
-    if (saved == true) {
+    if (saved == true && context.mounted) {
       final nextPaise = CurrencyUtils.parseRupeesToPaise(balCtrl.text);
+      await previewSave(context, ref, 'bank:${account.id}',
+          '${nameCtrl.text.trim()} • ${CurrencyUtils.formatPaise(nextPaise, showDecimals: true)}', () {
       if (account.isCash) {
-        await ref.read(ledgerDaoProvider).updateAccountBalance(
+        return ref.read(ledgerDaoProvider).updateAccountBalance(
               accountId: account.id,
               balancePaise: nextPaise,
             );
       } else {
         final nextName = nameCtrl.text.trim();
-        await ref.read(ledgerDaoProvider).updateAccountDetails(
+        return ref.read(ledgerDaoProvider).updateAccountDetails(
               accountId: account.id,
               name: nextName.isEmpty ? account.name : nextName,
               last4: last4Ctrl.text.trim(),
               balancePaise: nextPaise,
             );
       }
+      });
     }
     nameCtrl.dispose();
     last4Ctrl.dispose();
@@ -300,7 +307,8 @@ class SettingsScreen extends ConsumerWidget {
                   ],
                 ),
                 const SizedBox(height: 8),
-                for (final Account a in accounts)
+                const PendingRows('bank:'),
+                for (final Account a in accounts.where((a) => !sheetRef.watch(draftsProvider).containsKey('bank:${a.id}')))
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: CircleAvatar(
@@ -468,7 +476,16 @@ class SettingsScreen extends ConsumerWidget {
       ),
     );
     if (picked != null) {
-      await ref.read(themeModeProvider.notifier).setThemeMode(picked);
+      if (!context.mounted) return;
+      try {
+        await ref.read(themeModeProvider.notifier).setThemeMode(picked);
+      } catch (_) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Theme could not be saved. Previous theme restored.')),
+          );
+        }
+      }
     }
   }
 
@@ -582,9 +599,10 @@ class SettingsScreen extends ConsumerWidget {
             const <EmailReviewItem>[]);
     final themeMode = ref.watch(themeModeProvider);
 
-    final userName = (settings?.userName.trim().isNotEmpty ?? false)
+    final drafts = ref.watch(draftsProvider);
+    final userName = drafts['profile'] ?? ((settings?.userName.trim().isNotEmpty ?? false)
         ? settings!.userName.trim()
-        : 'User';
+        : 'User');
     final initial = userName.substring(0, 1).toUpperCase();
     final signedInEmail = sync.currentUser?.email;
     final themeLabel = switch (themeMode) {
@@ -595,7 +613,7 @@ class SettingsScreen extends ConsumerWidget {
 
     Account? defaultUpiAccount;
     for (final a in accounts) {
-      if (a.id == settings?.defaultUpiAccountId) {
+      if (a.id == (drafts['upi'] ?? settings?.defaultUpiAccountId)) {
         defaultUpiAccount = a;
         break;
       }
@@ -932,17 +950,24 @@ class SettingsScreen extends ConsumerWidget {
                       _SettingsRow(
                         icon: Icons.sync_lock_outlined,
                         title: 'Auto-Import Bank Emails',
-                        trailingText: gmailAutoImport ? 'Enabled' : 'Preview',
+                        trailingText: drafts['gmail:$emailScope'] ?? (gmailAutoImport ? 'Enabled' : 'Preview'),
                         onTap: () async {
                           final messenger = ScaffoldMessenger.of(context);
                           final syncSvc = ref.read(gmailSyncServiceProvider);
+                          if (drafts.containsKey('gmail:$emailScope')) return;
+                          Future<bool> toggle(bool enabled) => previewSave(
+                            context, ref, 'gmail:$emailScope', enabled ? 'Enabled' : 'Preview',
+                            () async {
+                              await syncSvc.setAutoImportEnabled(
+                                kanakkanUserId: kanakkanUserId,
+                                gmailEmail: gmailAccount.email,
+                                enabled: enabled,
+                              );
+                              if (context.mounted) ref.invalidate(gmailAutoImportEnabledProvider);
+                            },
+                          );
                           if (gmailAutoImport) {
-                            await syncSvc.setAutoImportEnabled(
-                              kanakkanUserId: kanakkanUserId,
-                              gmailEmail: gmailAccount.email,
-                              enabled: false,
-                            );
-                            ref.invalidate(gmailAutoImportEnabledProvider);
+                            if (!await toggle(false) || !messenger.mounted) return;
                             messenger.showSnackBar(
                               const SnackBar(
                                 content: Text('Gmail auto-import disabled.'),
@@ -987,13 +1012,8 @@ class SettingsScreen extends ConsumerWidget {
                                 ],
                               ),
                             );
-                            if (approve == true) {
-                              await syncSvc.setAutoImportEnabled(
-                                kanakkanUserId: kanakkanUserId,
-                                gmailEmail: gmailAccount.email,
-                                enabled: true,
-                              );
-                              ref.invalidate(gmailAutoImportEnabledProvider);
+                            if (approve == true && context.mounted) {
+                              if (!await toggle(true) || !messenger.mounted) return;
                               messenger.showSnackBar(
                                 const SnackBar(
                                   content: Text('Gmail auto-import enabled.'),
@@ -1120,10 +1140,9 @@ class SettingsScreen extends ConsumerWidget {
                               ],
                             ),
                           );
-                          if (chosen != null) {
-                            await ref
-                                .read(ledgerDaoProvider)
-                                .setDefaultUpiAccount(chosen);
+                          if (chosen != null && context.mounted) {
+                            await previewSave(context, ref, 'upi', chosen,
+                                () => ref.read(ledgerDaoProvider).setDefaultUpiAccount(chosen));
                           }
                         },
                       ),

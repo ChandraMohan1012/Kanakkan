@@ -37,8 +37,10 @@ final activeCycleProvider = StreamProvider<SalaryCycle?>((ref) {
   return ref.watch(ledgerDaoProvider).watchActiveCycle();
 });
 
-final recentTransactionsProvider = StreamProvider<List<Transaction>>((ref) {
-  return ref.watch(ledgerDaoProvider).watchRecentTransactions();
+final recentTransactionsProvider = Provider<AsyncValue<List<Transaction>>>((ref) {
+  return ref.watch(allTransactionsProvider).whenData(
+    (rows) => rows.take(50).toList(growable: false),
+  );
 });
 
 final allTransactionsProvider = StreamProvider<List<Transaction>>((ref) {

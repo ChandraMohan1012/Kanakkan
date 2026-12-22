@@ -97,7 +97,7 @@ void main() {
           '--reply\r\nContent-Type: application/http\r\n\r\n'
           'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n'
           '{"id":"$id","payload":{"headers":[]},"snippet":"Hello"}\r\n').join();
-      return http.Response('${body}--reply--\r\n', 200, headers: {
+      return http.Response('$body--reply--\r\n', 200, headers: {
         'content-type': 'multipart/mixed; boundary=reply',
       });
     });

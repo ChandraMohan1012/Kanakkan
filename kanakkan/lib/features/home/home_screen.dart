@@ -7,6 +7,7 @@ import '../../core/widgets/skeleton_widgets.dart';
 import '../../data/local/app_database.dart';
 import '../../logic/cycle_analytics.dart';
 import '../../providers/ledger_providers.dart';
+import '../../providers/optimistic.dart';
 import '../cycles/salary_goal_sheet.dart';
 import '../insights/spending_insights_screen.dart';
 import '../transactions/tag_transaction_sheet.dart';
@@ -27,10 +28,11 @@ class HomeScreen extends ConsumerWidget {
     final accounts = accountsAsync.asData?.value ?? const [];
     final totalPaise =
         accounts.fold<int>(0, (sum, account) => sum + account.balancePaise);
+    final drafts = ref.watch(draftsProvider);
     final rawRecentTxns =
         ref.watch(recentTransactionsProvider).asData?.value ?? const [];
     final recentTxns = rawRecentTxns
-        .where((t) => !isTransactionBalanceAdjustment(t) &&
+        .where((t) => !drafts.containsKey('entry:${t.id}') && !isTransactionBalanceAdjustment(t) &&
             (!isOwnMove(t) || t.type == 'debit'))
         .toList();
     final summary = ref.watch(cycleSummaryProvider);
@@ -295,7 +297,9 @@ class HomeScreen extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 8),
-          if (recentTxns.isEmpty)
+          const PendingRows('entry:'),
+          const PendingRows('cycle:'),
+          if (recentTxns.isEmpty && !drafts.keys.any((k) => k.startsWith('entry:')))
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(20),

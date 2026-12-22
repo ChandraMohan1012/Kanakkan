@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/utils/currency_utils.dart';
 import '../../data/local/app_database.dart' show Transaction;
 import '../../providers/ledger_providers.dart';
+import '../../providers/optimistic.dart';
 import '../transactions/tag_transaction_sheet.dart';
 
 class RegularsScreen extends ConsumerWidget {
@@ -96,15 +97,16 @@ class RegularsScreen extends ConsumerWidget {
     if (saved == true) {
       final title = titleCtrl.text.trim();
       final amountPaise = CurrencyUtils.parseRupeesToPaise(amountCtrl.text);
-      if (title.isNotEmpty && amountPaise > 0) {
-        await ref
+      if (title.isNotEmpty && amountPaise > 0 && context.mounted) {
+        await previewSave(context, ref, 'bill:$title',
+            '$title • ${CurrencyUtils.formatPaise(amountPaise)}', () => ref
             .read(ledgerDaoProvider)
             .addRecurringBill(
               title: title,
               expectedAmountPaise: amountPaise,
               cadence: cadence,
               nextDueDate: dueDate,
-            );
+            ));
       }
     }
 
@@ -425,6 +427,7 @@ class RegularsScreen extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 8),
+          const PendingRows('bill:'),
           if (bills.isEmpty)
             const Card(
               child: Padding(

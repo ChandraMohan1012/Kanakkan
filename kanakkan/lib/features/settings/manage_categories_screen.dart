@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../providers/ledger_providers.dart';
+import '../../providers/optimistic.dart';
 
 class ManageCategoriesScreen extends ConsumerWidget {
   const ManageCategoriesScreen({super.key});
@@ -62,11 +63,13 @@ class ManageCategoriesScreen extends ConsumerWidget {
       ),
     );
 
-    if (saved == true && nameCtrl.text.trim().isNotEmpty) {
-      await ref.read(ledgerDaoProvider).addCategory(
+    if (saved == true && nameCtrl.text.trim().isNotEmpty && context.mounted) {
+      final name = nameCtrl.text.trim();
+      await previewSave(context, ref, 'category:$bucket:$name', name,
+          () => ref.read(ledgerDaoProvider).addCategory(
             name: nameCtrl.text.trim(),
             bucket: bucket,
-          );
+          ));
     }
     nameCtrl.dispose();
   }
@@ -86,6 +89,7 @@ class ManageCategoriesScreen extends ConsumerWidget {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          const PendingRows('category:'),
           FilledButton.tonalIcon(
             onPressed: () => _showAddCategoryDialog(context, ref),
             icon: const Icon(Icons.add_rounded),

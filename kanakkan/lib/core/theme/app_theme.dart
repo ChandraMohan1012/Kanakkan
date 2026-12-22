@@ -9,13 +9,13 @@ class AppTheme {
   static const Color darkScaffoldBg = Color(0xFF0F1413);
   static const Color darkCardBg = Color(0xFF171E1C);
 
-  static ThemeData get lightTheme => _buildTheme(
+  static final ThemeData lightTheme = _buildTheme(
         brightness: Brightness.light,
         scaffoldBackground: scaffoldBg,
         surfaceColor: Colors.white,
       );
 
-  static ThemeData get darkTheme => _buildTheme(
+  static final ThemeData darkTheme = _buildTheme(
         brightness: Brightness.dark,
         scaffoldBackground: darkScaffoldBg,
         surfaceColor: darkCardBg,

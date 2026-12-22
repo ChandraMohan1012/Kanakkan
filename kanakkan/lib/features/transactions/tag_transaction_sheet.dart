@@ -7,6 +7,7 @@ import '../../core/utils/transaction_semantics.dart';
 import '../../data/local/app_database.dart';
 import '../../data/remote/feature_usage_tracker.dart';
 import '../../providers/ledger_providers.dart';
+import '../../providers/optimistic.dart';
 
 class TagTransactionSheet extends ConsumerStatefulWidget {
   final Transaction transaction;
@@ -126,9 +127,9 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
           ? widget.transaction.upiVpa!
           : widget.transaction.payee;
 
-      await ref
-          .read(ledgerDaoProvider)
-          .updateTransactionTag(
+      final pending = previewSave(context, ref, 'entry:${widget.transaction.id}',
+          '$displayName • ${CurrencyUtils.formatPaise(parsedPaise, showDecimals: true)}',
+          () => ref.read(ledgerDaoProvider).updateTransactionTag(
             transactionId: widget.transaction.id,
             type: _type,
             bucket: _bucket,
@@ -140,8 +141,9 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
             savePayeeRule: _type == 'debit' && _rememberRule,
             accountId: _accountId,
             amountPaise: parsedPaise,
-          );
-      if (mounted) Navigator.of(context).pop();
+          ));
+      Navigator.of(context).pop();
+      await pending;
     } catch (_) {
       if (mounted) {
         setState(() => _amountError = 'Could not save changes. Please retry.');
