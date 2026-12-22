@@ -78,7 +78,9 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
         : null;
     if (parsedPaise == null || parsedPaise <= 0) {
       setState(() {
-        _amountError = 'Enter a positive amount with up to 2 decimal places';
+        _amountError = parsedPaise == null
+            ? 'Enter a valid amount with up to 2 decimal places'
+            : 'Enter an amount greater than ₹0';
       });
       return;
     }

@@ -246,6 +246,14 @@ void main() {
 
       expect(find.text('125.50'), findsOneWidget);
 
+      await tester.ensureVisible(find.text('Credit (Income)'));
+      await tester.tap(find.text('Credit (Income)'));
+      await tester.pumpAndSettle();
+      expect(find.text('Income Category'), findsOneWidget);
+      await tester.tap(find.text('Debit (Spend)'));
+      await tester.pumpAndSettle();
+      expect(find.text('Income Category'), findsNothing);
+
       // Invalid amount 0 shows error and keeps balance unchanged
       await tester.enterText(find.widgetWithText(TextField, 'Amount'), '0');
       await tester.ensureVisible(find.text('Save Changes'));
