@@ -53,5 +53,17 @@ void main() {
     expect(await balance(other), 0);
     expect((await dao.watchAllTransactions().first).where(isOwnMove), hasLength(6));
     await expectLater(dao.moveOwnMoney(bank, bank, 100), throwsArgumentError);
+    final alertTime = later.add(const Duration(hours: 2));
+    await dao.recordSmsTransaction(bankName: 'CANBNK', type: 'credit',
+      amountPaise: 200, last4: '1234', payee: 'Shop', timestamp: alertTime,
+      dedupeHash: 'third', rawSms: 'test');
+    final alert = (await dao.watchAllTransactions().first).first;
+    await expectLater(dao.moveOwnMoney(cash, bank, 200, timestamp: alertTime),
+        throwsA(isA<TransferAlert>()));
+    expect(await balance(cash), 500);
+    await dao.moveOwnMoney(cash, bank, 200, timestamp: alertTime,
+        confirmedAlerts: {alert.id});
+    expect(await balance(cash), 300);
+    expect(await balance(bank), 607734);
   });
 }

@@ -150,7 +150,7 @@ void main() {
     final sms = RawSmsMessage(
       sender: 'VM-CANBNK',
       body:
-          'Rs.250.00 debited from A/c XX1234 to Swiggy. UPI Ref 412345678901. Avl Bal Rs.41650.00',
+          'Rs.250.00 debited from A/c XX1234 to Swiggy. UPI Ref 412345678901. Avl Bal Rs.41650.00 on 11/12/2026 at 11:45 AM',
       timestamp: DateTime(2026, 12, 11, 12, 0),
     );
 
@@ -165,6 +165,7 @@ void main() {
     final txns = await dao.watchAllTransactions().first;
     final smsTxn = txns.firstWhere((t) => t.source == 'sms');
     expect(smsTxn.amountPaise, 25000);
+    expect(smsTxn.timestamp.toUtc(), DateTime.utc(2026, 12, 11, 6, 15));
     expect(smsTxn.bucket, 'want');
 
     final updatedAccounts = await dao.watchAccounts().first;
@@ -181,6 +182,14 @@ void main() {
     );
     final unreadable = await dao.watchPendingUnreadableSms().first;
     expect(unreadable.length, 1);
+    final uncertain = RawSmsMessage(
+      sender: 'VM-CANBNK',
+      body: 'Rs.50 debited from A/c XX1234 on 11/12/2026.',
+      timestamp: sms.timestamp,
+    );
+    expect(await bridge.processIncomingSms(uncertain), isFalse);
+    expect(await bridge.processIncomingSms(uncertain), isFalse);
+    expect(await dao.watchPendingUnreadableSms().first, hasLength(2));
 
     // Verify onboarding records trackingStartAt so pre-onboarding SMS are excluded
     final settings = await dao.watchSettings().first;
@@ -215,12 +224,12 @@ void main() {
     expect(cats.any((c) => c.name == 'Bonus' && c.bucket == 'income'), true);
 
     // First bus SMS comes with raw UPI VPA
-    final busTime = DateTime(2026, 12, 12, 9, 0);
+    final busTime = DateTime.utc(2026, 12, 12, 3, 30).toLocal();
     await bridge.processIncomingSms(
       RawSmsMessage(
         sender: 'VM-CANBNK',
         body:
-            'Rs.40.00 debited from A/c XX1234 to q987654@ybl. UPI Ref 111222333444.',
+            'Rs.40.00 debited from A/c XX1234 to q987654@ybl. UPI Ref 111222333444. 12/12/26 09:00',
         timestamp: busTime,
       ),
     );
