@@ -1296,9 +1296,36 @@ class LedgerDao {
     });
   }
 
-  /// Atomically records a parsed SMS transaction, deduplicating by [dedupeHash],
-  /// matching/updating the bank account, and auto-tagging via PayeeRules.
-  /// Returns true if inserted, false if skipped as duplicate.
+  static final _suffix = RegExp(r'^\d{3,4}$');
+
+  Future<Account?> _matchBankAccount(String label, String? digits) async {
+    final incoming = digits?.trim() ?? '';
+    if (!_suffix.hasMatch(incoming)) return null;
+    final key = label.trim().toLowerCase();
+    if (key.isEmpty) return null;
+    final banks = BankCatalog.supportedBanks.where((bank) =>
+        bank.displayName.toLowerCase() == key ||
+        bank.shortName.toLowerCase() == key ||
+        bank.smsSenders.any((s) => s.toLowerCase() == key) ||
+        bank.aliases.any((s) => s.toLowerCase() == key));
+    if (banks.length != 1) return null;
+    final bankId = banks.single.id;
+    final accounts = await (db.select(db.accounts)..where(
+          (a) => a.isDeleted.equals(false) &
+              a.isActive.equals(true) &
+              a.isCash.equals(false),
+        )).get();
+    final matches = accounts.where((account) {
+      if (BankCatalog.findByName(account.name)?.id != bankId) return false;
+      final saved = account.last4?.trim() ?? '';
+      if (!_suffix.hasMatch(saved)) return false;
+      // Two four-digit values must match in full. Never guess on a collision.
+      return saved.endsWith(incoming) || incoming.endsWith(saved);
+    }).toList();
+    return matches.length == 1 ? matches.single : null;
+  }
+
+  /// Reject duplicates and unmatched alerts before changing balances.
   Future<bool> recordSmsTransaction({
     required String bankName,
     required String type,
@@ -1347,16 +1374,7 @@ class LedgerDao {
     DateTime? minTrackingAt,
     bool dryRun = false,
   }) async {
-    final cleanLast4 = last4?.trim() ?? '';
-    if (!RegExp(r'^\d{4}$').hasMatch(cleanLast4) || amountPaise <= 0) {
-      return EmailRecordOutcome.review;
-    }
-
-    final incomingBankId = BankCatalog.findByName(bankName)?.id;
-    if (incomingBankId == null) {
-      return EmailRecordOutcome.review;
-    }
-
+    if (amountPaise <= 0) return EmailRecordOutcome.review;
     final now = DateTime.now();
 
     return db.transaction(() async {
@@ -1365,26 +1383,8 @@ class LedgerDao {
       )..where((t) => t.dedupeHash.equals(dedupeHash))).getSingleOrNull();
       if (existingTxn != null) return EmailRecordOutcome.deduplicated;
 
-      final activeAccounts =
-          await (db.select(db.accounts)..where(
-                (a) =>
-                    a.isDeleted.equals(false) &
-                    a.isActive.equals(true) &
-                    a.isCash.equals(false),
-              ))
-              .get();
-
-      final matches = activeAccounts.where((a) {
-        final accLast4 = a.last4?.trim() ?? '';
-        if (accLast4 != cleanLast4) return false;
-        final accBankId = BankCatalog.findByName(a.name)?.id;
-        return accBankId != null && accBankId == incomingBankId;
-      }).toList();
-
-      if (matches.length != 1) {
-        return EmailRecordOutcome.review;
-      }
-      final matchedAccount = matches.first;
+      final matchedAccount = await _matchBankAccount(bankName, last4);
+      if (matchedAccount == null) return EmailRecordOutcome.review;
 
       if (minTrackingAt != null && timestamp.isBefore(minTrackingAt)) {
         return EmailRecordOutcome.beforeCutoff;
@@ -1729,6 +1729,10 @@ class LedgerDao {
       )..where((t) => t.dedupeHash.equals(dedupeHash))).getSingleOrNull();
       if (existingTxn != null) return false;
 
+      final matchedAccount = await _matchBankAccount(bankName, last4);
+      if (matchedAccount == null) return false;
+      final accountId = matchedAccount.id;
+
       // Cross-source dedupe: if another capture channel already logged the same
       // amount+type within the window with a compatible payee/VPA, skip duplicate.
       final windowStart = timestamp.subtract(crossSourceWindow);
@@ -1756,111 +1760,60 @@ class LedgerDao {
         return false;
       }
 
-      // Match account by last4 (and prefer bankName if multiple share last4)
-      final activeAccounts =
-          await (db.select(db.accounts)..where(
-                (a) =>
-                    a.isDeleted.equals(false) &
-                    a.isActive.equals(true) &
-                    a.isCash.equals(false),
-              ))
-              .get();
+      final newerTxn =
+          await (db.select(db.transactions)
+                ..where(
+                  (t) =>
+                      t.isDeleted.equals(false) &
+                      t.accountId.equals(accountId) &
+                      t.timestamp.isBiggerThanValue(timestamp),
+                )
+                ..limit(1))
+              .getSingleOrNull();
 
-      Account? matchedAccount;
-      if (last4 != null && last4.isNotEmpty) {
-        final sameLast4 = activeAccounts.where((a) {
-          final accLast4 = a.last4;
-          if (accLast4 == null || accLast4.isEmpty) return false;
-          return accLast4 == last4 ||
-              accLast4.endsWith(last4) ||
-              last4.endsWith(accLast4);
-        }).toList();
-        if (sameLast4.length == 1) {
-          matchedAccount = sameLast4.first;
-        } else if (sameLast4.length > 1) {
-          matchedAccount = sameLast4.firstWhere(
-            (a) => a.name.toLowerCase().contains(bankName.toLowerCase()),
-            orElse: () => sameLast4.first,
-          );
-        }
-      }
-      matchedAccount ??= activeAccounts
-          .where((a) => a.name.toLowerCase().contains(bankName.toLowerCase()))
-          .firstOrNull;
+      final delta = type == 'debit' ? -amountPaise : amountPaise;
+      final expectedBalance = matchedAccount.balancePaise + delta;
+      final nextBalance = newerTxn != null
+          ? expectedBalance
+          : (reportedBalancePaise ?? expectedBalance);
+      await (db.update(
+        db.accounts,
+      )..where((a) => a.id.equals(accountId))).write(
+        AccountsCompanion(
+          balancePaise: Value(nextBalance),
+          updatedAt: Value(now),
+          isSynced: const Value(false),
+        ),
+      );
 
-      late final String accountId;
-      if (matchedAccount == null) {
-        accountId = _uuid.v4();
-        await db
-            .into(db.accounts)
-            .insert(
-              AccountsCompanion.insert(
-                id: accountId,
-                name: bankName,
-                last4: Value(last4),
-                balancePaise: Value(reportedBalancePaise ?? 0),
-                isCash: const Value(false),
-                isActive: const Value(true),
-                updatedAt: Value(now),
-              ),
-            );
-      } else {
-        accountId = matchedAccount.id;
-        final newerTxn =
-            await (db.select(db.transactions)
-                  ..where(
-                    (t) =>
-                        t.isDeleted.equals(false) &
-                        t.accountId.equals(accountId) &
-                        t.timestamp.isBiggerThanValue(timestamp),
-                  )
-                  ..limit(1))
-                .getSingleOrNull();
-
-        final delta = type == 'debit' ? -amountPaise : amountPaise;
-        final expectedBalance = matchedAccount.balancePaise + delta;
-        final nextBalance = newerTxn != null
-            ? expectedBalance
-            : (reportedBalancePaise ?? expectedBalance);
-        await (db.update(
-          db.accounts,
-        )..where((a) => a.id.equals(accountId))).write(
-          AccountsCompanion(
-            balancePaise: Value(nextBalance),
-            updatedAt: Value(now),
-            isSynced: const Value(false),
-          ),
-        );
-
-        // Dual-sensor drift heal: record an idempotent audit transfer only for
-        // latest-in-order balance observations.
-        if (newerTxn == null &&
-            reportedBalancePaise != null &&
-            matchedAccount.balancePaise > 0) {
-          final drift = reportedBalancePaise - expectedBalance;
-          if (drift.abs() >= 100) {
-            final adjHash = 'bal-adj:$accountId:$dedupeHash';
-            final existingAdj = await (db.select(
-              db.transactions,
-            )..where((t) => t.dedupeHash.equals(adjHash))).getSingleOrNull();
-            if (existingAdj == null) {
-              await db
-                  .into(db.transactions)
-                  .insert(
-                    TransactionsCompanion.insert(
-                      id: _uuid.v4(),
-                      accountId: accountId,
-                      type: 'transfer',
-                      amountPaise: drift.abs(),
-                      payee: bankBalanceSyncPayee,
-                      source: 'sms',
-                      note: Value(buildAdjustmentNote(drift)),
-                      dedupeHash: Value(adjHash),
-                      timestamp: timestamp,
-                      updatedAt: Value(now),
-                    ),
-                  );
-            }
+      // Dual-sensor drift heal: record an idempotent audit transfer only for
+      // latest-in-order balance observations.
+      if (newerTxn == null &&
+          reportedBalancePaise != null &&
+          matchedAccount.balancePaise > 0) {
+        final drift = reportedBalancePaise - expectedBalance;
+        if (drift.abs() >= 100) {
+          final adjHash = 'bal-adj:$accountId:$dedupeHash';
+          final existingAdj = await (db.select(
+            db.transactions,
+          )..where((t) => t.dedupeHash.equals(adjHash))).getSingleOrNull();
+          if (existingAdj == null) {
+            await db
+                .into(db.transactions)
+                .insert(
+                  TransactionsCompanion.insert(
+                    id: _uuid.v4(),
+                    accountId: accountId,
+                    type: 'transfer',
+                    amountPaise: drift.abs(),
+                    payee: bankBalanceSyncPayee,
+                    source: 'sms',
+                    note: Value(buildAdjustmentNote(drift)),
+                    dedupeHash: Value(adjHash),
+                    timestamp: timestamp,
+                    updatedAt: Value(now),
+                  ),
+                );
           }
         }
       }

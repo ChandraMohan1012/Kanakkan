@@ -704,13 +704,13 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                       LengthLimitingTextInputFormatter(4),
                     ],
                     decoration: const InputDecoration(
-                      labelText: 'Last 4 digits',
+                      labelText: 'Last 3 or 4 digits',
                       hintText: 'Optional',
                     ),
                     validator: (value) {
                       final trimmed = value?.trim() ?? '';
-                      if (trimmed.isNotEmpty && trimmed.length != 4) {
-                        return '4 digits';
+                      if (trimmed.isNotEmpty && trimmed.length < 3) {
+                        return '3 or 4 digits';
                       }
                       return null;
                     },

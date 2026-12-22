@@ -425,7 +425,7 @@ class BankEmailParser {
 
     if (candidate.last4 == null || candidate.last4!.trim().isEmpty) {
       return EmailParseResult.review(
-        'Missing account suffix (last 4 digits)',
+        'Missing account suffix (last 3 or 4 digits)',
         candidate: candidate,
       );
     }

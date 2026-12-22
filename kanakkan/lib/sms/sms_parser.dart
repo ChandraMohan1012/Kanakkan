@@ -76,7 +76,7 @@ class SmsParser {
   );
 
   static final RegExp _last4Regex = RegExp(
-    r'(?:a/c|acct|account|card)\s*(?:no\.?\s*)?(?:[xX*•]+)?(\d{3,4})\b',
+    r'(?:a/c|acct|account|card)\s*(?:no\.?\s*)?(?:ending\s*(?:with|in)?\s*)?(?:[xX*•]+\s*)?(\d{3,4})\b',
     caseSensitive: false,
   );
 

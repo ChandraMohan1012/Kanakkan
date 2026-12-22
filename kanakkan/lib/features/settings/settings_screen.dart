@@ -116,7 +116,7 @@ class SettingsScreen extends ConsumerWidget {
                 LengthLimitingTextInputFormatter(4),
               ],
               decoration: const InputDecoration(
-                labelText: 'Last 4 digits (optional)',
+                labelText: 'Last 3 or 4 digits (optional)',
               ),
             ),
             const SizedBox(height: 10),
@@ -137,7 +137,16 @@ class SettingsScreen extends ConsumerWidget {
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
+            onPressed: () {
+              final digits = last4Ctrl.text.trim();
+              if (digits.isNotEmpty && digits.length < 3) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Enter 3 or 4 digits, or leave blank')),
+                );
+                return;
+              }
+              Navigator.of(ctx).pop(true);
+            },
             child: const Text('Add'),
           ),
         ],
@@ -193,7 +202,7 @@ class SettingsScreen extends ConsumerWidget {
                   LengthLimitingTextInputFormatter(4),
                 ],
                 decoration: const InputDecoration(
-                  labelText: 'Last 4 digits (for SMS/Email matching)',
+                  labelText: 'Last 3 or 4 digits (for SMS/Email matching)',
                 ),
               ),
               const SizedBox(height: 10),
@@ -215,7 +224,16 @@ class SettingsScreen extends ConsumerWidget {
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
+            onPressed: () {
+              final digits = last4Ctrl.text.trim();
+              if (digits.isNotEmpty && digits.length < 3) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Enter 3 or 4 digits, or leave blank')),
+                );
+                return;
+              }
+              Navigator.of(ctx).pop(true);
+            },
             child: const Text('Save'),
           ),
         ],
