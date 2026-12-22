@@ -325,32 +325,7 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
                       ),
                       onChanged: (_) => setDialogState(() {}),
                     ),
-                    if (_canSwitch) ...[
-              const SizedBox(height: 12),
-              Text('Transaction type', style: theme.textTheme.labelLarge),
-              Wrap(
-                spacing: 8,
-                children: [
-                  for (final kind in ['debit', 'credit'])
-                    ChoiceChip(
-                      label: Text(
-                        kind == 'debit' ? 'Debit (Spend)' : 'Credit (Income)',
-                      ),
-                      selected: _type == kind,
-                      onSelected: _isBusy ? null : (selected) {
-                        if (!selected || kind == _type) return;
-                        setState(() {
-                          _type = kind;
-                          _bucket = kind == 'credit' ? 'income' : 'need';
-                          _categoryId = null;
-                          _rememberRule = false;
-                        });
-                      },
-                    ),
-                ],
-              ),
-            ],
-            if (accounts.isNotEmpty) ...[
+                    if (accounts.isNotEmpty) ...[
                       const SizedBox(height: 8),
                       DropdownButtonFormField<String>(
                         initialValue: cashAccountId,
@@ -549,6 +524,31 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
                 }
               },
             ),
+            if (_canSwitch) ...[
+              const SizedBox(height: 12),
+              Text('Transaction type', style: theme.textTheme.labelLarge),
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final kind in ['debit', 'credit'])
+                    ChoiceChip(
+                      label: Text(
+                        kind == 'debit' ? 'Debit (Spend)' : 'Credit (Income)',
+                      ),
+                      selected: _type == kind,
+                      onSelected: _isBusy ? null : (selected) {
+                        if (!selected || kind == _type) return;
+                        setState(() {
+                          _type = kind;
+                          _bucket = kind == 'credit' ? 'income' : 'need';
+                          _categoryId = null;
+                          _rememberRule = false;
+                        });
+                      },
+                    ),
+                ],
+              ),
+            ],
             if (accounts.isNotEmpty) ...[
               const SizedBox(height: 12),
               DropdownButtonFormField<String>(
