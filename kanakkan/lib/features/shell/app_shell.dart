@@ -56,7 +56,8 @@ class _AppShellState extends ConsumerState<AppShell>
   }
 
   void _applySystemUiPolicy() {
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    // Handled natively in MainActivity.applyImmersiveNavigation() so
+    // navigationBars() stays hidden without Flutter's edgeToEdge re-showing it.
   }
 
   @override

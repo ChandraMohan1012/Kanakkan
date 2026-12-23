@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -51,6 +52,10 @@ class MainActivity : FlutterFragmentActivity() {
         observingInbox = false
     }
 
+    private val hideNavBarsRunnable = Runnable {
+        applyImmersiveNavigation()
+    }
+
     private fun applyImmersiveNavigation() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val controller = WindowCompat.getInsetsController(window, window.decorView)
@@ -87,6 +92,15 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
         applyImmersiveNavigation()
+        ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { view, insets ->
+            if (insets.isVisible(WindowInsetsCompat.Type.navigationBars()) &&
+                !insets.isVisible(WindowInsetsCompat.Type.ime())
+            ) {
+                inboxHandler.removeCallbacks(hideNavBarsRunnable)
+                inboxHandler.postDelayed(hideNavBarsRunnable, 2500L)
+            }
+            ViewCompat.onApplyWindowInsets(view, insets)
+        }
         ContextCompat.registerReceiver(
             this, screenReceiver, android.content.IntentFilter(Intent.ACTION_SCREEN_OFF),
             ContextCompat.RECEIVER_NOT_EXPORTED
