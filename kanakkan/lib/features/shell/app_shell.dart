@@ -1,3 +1,6 @@
+import 'package:kanakkan/core/widgets/app_icon.dart';
+import 'package:hugeicons/hugeicons.dart';
+
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -44,6 +47,7 @@ class _AppShellState extends ConsumerState<AppShell>
 
   @override
   void dispose() {
+    _pages.dispose();
     _syncDebounce?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -171,55 +175,97 @@ class _AppShellState extends ConsumerState<AppShell>
     ref.listen(categoriesProvider, (_, _) => _scheduleDebouncedSync());
 
     return Scaffold(
-      body: IndexedStack(
-        index: _currentIndex,
-        children: [
-          HomeScreen(onOpenSpends: () => setState(() => _currentIndex = 1)),
-          const SpendsScreen(),
-          const RegularsScreen(),
-          const SettingsScreen(),
-        ],
-      ),
+      body: pages(),
       floatingActionButton: _currentIndex <= 1
           ? FloatingActionButton(
               onPressed: () {
                 FeatureUsageTracker.instance.record('add_manual');
                 AddTransactionSheet.show(context);
               },
-              child: const Icon(Icons.add_rounded),
+              child: const AppIcon(HugeIcons.strokeRoundedAdd01),
             )
           : null,
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _currentIndex,
-        onDestinationSelected: (index) {
-          const tabNames = ['home', 'spends', 'regulars', 'settings'];
-          if (index >= 0 && index < tabNames.length) {
-            FeatureUsageTracker.instance.record(tabNames[index]);
-          }
-          setState(() => _currentIndex = index);
-        },
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.home_outlined),
-            selectedIcon: Icon(Icons.home_rounded),
-            label: 'Home',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.receipt_long_outlined),
-            selectedIcon: Icon(Icons.receipt_long_rounded),
-            label: 'Spends',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.autorenew_rounded),
-            label: 'Regulars',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings_rounded),
-            label: 'Settings',
-          ),
-        ],
-      ),
+      bottomNavigationBar: bottomTabs(context),
     );
+  }
+
+  // Fields and helpers in the existing shell State. Reuse its _currentIndex.
+  final _homeKey = GlobalKey<NavigatorState>();
+  final _pages = PageController();
+  static const _tabs = ['Home', 'Spends', 'Regulars', 'Settings'];
+  static const _icons = [
+    HugeIcons.strokeRoundedHome01,
+    HugeIcons.strokeRoundedReceiptText,
+    HugeIcons.strokeRoundedRefresh,
+    HugeIcons.strokeRoundedSettings01,
+  ];
+
+  void _openTab(int i) {
+    if (!_pages.hasClients || i == _currentIndex) return;
+    _pages.jumpToPage(i); // Avoid tracking intermediate tabs on long jumps.
+  }
+
+  void _pageChanged(int i) {
+    if (i == _currentIndex) return;
+    setState(() => _currentIndex = i);
+    FeatureUsageTracker.instance.record(_tabs[i].toLowerCase());
+  }
+
+  Widget pages() => PageView(
+    controller: _pages,
+    onPageChanged: _pageChanged,
+    children: [
+      NavigatorPopHandler<Object?>(
+        enabled: _currentIndex == 0,
+        onPopWithResult: (v) => _homeKey.currentState?.pop(v),
+        child: Navigator(
+          key: _homeKey,
+          onGenerateRoute: (_) => MaterialPageRoute<void>(
+            builder: (_) => HomeScreen(onOpenSpends: () => _openTab(1)),
+          ),
+        ),
+      ),
+      const SpendsScreen(),
+      const RegularsScreen(),
+      const SettingsScreen(),
+    ].map((child) => KeepTab(child: child)).toList(),
+  );
+
+  Widget bottomTabs(BuildContext context) {
+    final c = Theme.of(context).colorScheme;
+    return NavigationBar(
+      labelBehavior: NavigationDestinationLabelBehavior.alwaysHide,
+      selectedIndex: _currentIndex,
+      onDestinationSelected: _openTab,
+      indicatorColor: c.primaryContainer,
+      destinations: [
+        for (int i = 0; i < _tabs.length; i++)
+          NavigationDestination(
+            label: _tabs[i],
+            icon: HugeIcon(icon: _icons[i], color: c.onSurfaceVariant),
+            selectedIcon: HugeIcon(
+              icon: _icons[i],
+              color: c.onPrimaryContainer,
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class KeepTab extends StatefulWidget {
+  const KeepTab({super.key, required this.child});
+  final Widget child;
+  @override
+  State<KeepTab> createState() => _KeepTabState();
+}
+
+class _KeepTabState extends State<KeepTab> with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
   }
 }

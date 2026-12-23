@@ -31,7 +31,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase([QueryExecutor? e]) : super(e ?? _openConnection());
 
   @override
-  int get schemaVersion => 6;
+  int get schemaVersion => 7;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -57,6 +57,26 @@ class AppDatabase extends _$AppDatabase {
       }
       if (from < 6) {
         await m.createTable(emailReviewItems);
+      }
+      if (from < 7) {
+        // Only untouched legacy seeds should yield to an older cloud edit.
+        for (final (id, name, bucket, icon) in _defaults) {
+          await (update(categories)..where(
+                (c) =>
+                    c.id.equals(id) &
+                    c.name.equals(name) &
+                    c.bucket.equals(bucket) &
+                    c.iconName.equals(icon) &
+                    c.isSystem.equals(true) &
+                    c.isDeleted.equals(false),
+              ))
+              .write(
+                CategoriesCompanion(
+                  updatedAt: Value(DateTime.utc(2000)),
+                  isSynced: const Value(true),
+                ),
+              );
+        }
       }
     },
     beforeOpen: (details) async {
@@ -114,52 +134,41 @@ class AppDatabase extends _$AppDatabase {
       ),
     );
 
-    const defaultCategories = [
-      ('cat_groceries', 'Groceries', 'need', 'shopping_basket'),
-      ('cat_bills', 'Bills & Utilities', 'need', 'receipt_long'),
-      ('cat_rent', 'Rent & Housing', 'need', 'home'),
-      ('cat_transport', 'Transport & Fuel', 'need', 'directions_car'),
-      ('cat_health', 'Health & Medical', 'need', 'medical_services'),
-      ('cat_food', 'Food & Dining', 'want', 'restaurant'),
-      ('cat_chai', 'Chai & Snacks', 'want', 'local_cafe'),
-      ('cat_shopping', 'Shopping', 'want', 'shopping_bag'),
-      ('cat_entertainment', 'Entertainment', 'want', 'movie'),
-      ('cat_savings', 'Savings & SIP', 'saving', 'savings'),
-      ('cat_other', 'Other', 'want', 'category'),
-    ];
-
-    await batch((b) {
-      b.insertAllOnConflictUpdate(categories, [
-        for (final (id, name, bucket, icon) in defaultCategories)
-          CategoriesCompanion.insert(
-            id: id, name: name, bucket: bucket,
-            iconName: Value(icon), isSystem: const Value(true),
-            updatedAt: Value(now),
-          ),
-      ]);
-    });
-
-    await _seedIncomeCategories();
+    await resetCategories();
   }
 
-  Future<void> _seedIncomeCategories() async {
-    final now = DateTime.now();
-    const incomeCategories = [
-      ('cat_inc_salary', 'Salary', 'income', 'payments'),
-      ('cat_inc_freelance', 'Freelance', 'income', 'work'),
-      ('cat_inc_cashback', 'Cashback & Rewards', 'income', 'redeem'),
-      ('cat_inc_other', 'Other Income', 'income', 'attach_money'),
-    ];
-
-    await batch((b) {
-      b.insertAllOnConflictUpdate(categories, [
-        for (final (id, name, bucket, icon) in incomeCategories)
+  static const _defaults = [
+    ('cat_groceries', 'Groceries', 'need', 'shopping_basket'),
+    ('cat_bills', 'Bills & Utilities', 'need', 'receipt_long'),
+    ('cat_rent', 'Rent & Housing', 'need', 'home'),
+    ('cat_transport', 'Transport & Fuel', 'need', 'directions_car'),
+    ('cat_health', 'Health & Medical', 'need', 'medical_services'),
+    ('cat_food', 'Food & Dining', 'want', 'restaurant'),
+    ('cat_chai', 'Chai & Snacks', 'want', 'local_cafe'),
+    ('cat_shopping', 'Shopping', 'want', 'shopping_bag'),
+    ('cat_entertainment', 'Entertainment', 'want', 'movie'),
+    ('cat_savings', 'Savings & SIP', 'saving', 'savings'),
+    ('cat_other', 'Other', 'want', 'category'),
+    ('cat_inc_salary', 'Salary', 'income', 'payments'),
+    ('cat_inc_freelance', 'Freelance', 'income', 'work'),
+    ('cat_inc_cashback', 'Cashback & Rewards', 'income', 'redeem'),
+    ('cat_inc_other', 'Other Income', 'income', 'attach_money'),
+  ];
+  Future<void> _seedIncomeCategories() => resetCategories();
+  Future<void> resetCategories() async {
+    await batch((batch) {
+      batch.insertAll(categories, [
+        for (final (id, name, bucket, icon) in _defaults)
           CategoriesCompanion.insert(
-            id: id, name: name, bucket: bucket,
-            iconName: Value(icon), isSystem: const Value(true),
-            updatedAt: Value(now),
+            id: id,
+            name: name,
+            bucket: bucket,
+            iconName: Value(icon),
+            isSystem: const Value(true),
+            isSynced: const Value(true),
+            updatedAt: Value(DateTime.utc(2000)),
           ),
-      ]);
+      ], mode: InsertMode.insertOrIgnore);
     });
   }
 }

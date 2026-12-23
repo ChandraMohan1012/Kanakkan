@@ -1,3 +1,9 @@
+import 'package:hugeicons/hugeicons.dart';
+import 'package:kanakkan/core/widgets/app_icon.dart';
+import 'package:intl/intl.dart';
+
+import '../../logic/insight_totals.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -5,36 +11,33 @@ import '../../core/utils/currency_utils.dart';
 import '../../core/utils/transaction_semantics.dart';
 import '../../core/widgets/skeleton_widgets.dart';
 import '../../data/local/app_database.dart';
-import '../../logic/cycle_analytics.dart';
+
 import '../../providers/ledger_providers.dart';
 import '../../providers/optimistic.dart';
 import '../cycles/salary_goal_sheet.dart';
 import '../insights/spending_insights_screen.dart';
 import '../transactions/tag_transaction_sheet.dart';
 
-class HomeScreen extends ConsumerWidget {
+class HomeScreen extends ConsumerStatefulWidget {
   final VoidCallback? onOpenSpends;
 
   const HomeScreen({super.key, this.onOpenSpends});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends ConsumerState<HomeScreen> {
+  bool hidden = false;
+  @override
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final accountsAsync = ref.watch(accountsProvider);
     if (accountsAsync.isLoading && !accountsAsync.hasValue) {
       return const HomeSkeletonScreen();
     }
-    final settings = ref.watch(userSettingsProvider).asData?.value;
     final accounts = accountsAsync.asData?.value ?? const [];
-    final totalPaise =
-        accounts.fold<int>(0, (sum, account) => sum + account.balancePaise);
     final drafts = ref.watch(draftsProvider);
-    final rawRecentTxns =
-        ref.watch(recentTransactionsProvider).asData?.value ?? const [];
-    final recentTxns = rawRecentTxns
-        .where((t) => !drafts.containsKey('entry:${t.id}') && !isTransactionBalanceAdjustment(t) &&
-            (!isOwnMove(t) || t.type == 'debit'))
-        .toList();
     final summary = ref.watch(cycleSummaryProvider);
     final pendingLoans =
         ref.watch(pendingFriendLoansProvider).asData?.value ?? const [];
@@ -45,11 +48,15 @@ class HomeScreen extends ConsumerWidget {
     final cutoff = DateTime.now().subtract(const Duration(days: 7));
     Transaction? salaryCredit;
     for (final t in allTxns) {
-      if (isOwnMove(t) || t.isDeleted || t.type != 'credit' || t.amountPaise < 500000) {
+      if (isOwnMove(t) ||
+          t.isDeleted ||
+          t.type != 'credit' ||
+          t.amountPaise < 500000) {
         continue;
       }
       if (t.timestamp.isBefore(cutoff)) continue;
-      final isNewCycleWindow = summary == null ||
+      final isNewCycleWindow =
+          summary == null ||
           t.timestamp.isAfter(
             summary.cycle.startDate.add(const Duration(days: 20)),
           );
@@ -63,113 +70,166 @@ class HomeScreen extends ConsumerWidget {
         break;
       }
     }
+    final active = accounts.where((a) => a.isActive && !a.isDeleted);
+    int sum(bool cash) => active
+        .where((a) => a.isCash == cash)
+        .fold<int>(0, (sum, a) => sum + a.balancePaise);
+    final cashPaise = sum(true);
+    final bankPaise = sum(false);
+    final totalPaise = bankPaise + cashPaise;
+    final today = DateUtils.dateOnly(DateTime.now());
+    final days = List.generate(
+      7,
+      (i) => DateTime(today.year, today.month, today.day - 6 + i),
+    );
+    final byDay = <DateTime, int>{for (final d in days) d: 0};
+    for (final t in allTxns) {
+      final d = DateUtils.dateOnly(t.timestamp.toLocal());
+      if (byDay.containsKey(d) && isExpense(t)) {
+        byDay[d] = byDay[d]! + t.amountPaise;
+      }
+    }
+    final todayPaise = byDay[today]!;
 
-    final userName = (settings?.userName.isNotEmpty ?? false)
-        ? settings!.userName
-        : 'there';
+    final recentTxns = allTxns
+        .where(
+          (t) =>
+              !t.isDeleted &&
+              !drafts.containsKey('entry:${t.id}') &&
+              !isTransactionBalanceAdjustment(t) &&
+              (!isOwnMove(t) || t.type == 'debit'),
+        )
+        .take(3);
+    final c = theme.colorScheme;
+    final peak = byDay.values.reduce((a, b) => a > b ? a : b);
+    String money(int n) =>
+        hidden ? '••••' : CurrencyUtils.formatPaise(n, showDecimals: true);
+    void details() {
+      if (hidden) return;
+      showModalBottomSheet<void>(
+        context: context,
+        builder: (ctx) => SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              for (final a in active)
+                ListTile(
+                  title: Text(a.name),
+                  subtitle: a.last4 == null ? null : Text('A/c ••${a.last4}'),
+                  trailing: Text(money(a.balancePaise)),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Hi, $userName',
-              style: theme.textTheme.titleLarge?.copyWith(
+    void insights() => Navigator.push(
+      context,
+      MaterialPageRoute<void>(builder: (_) => const SpendingInsightsScreen()),
+    );
+    if (accountsAsync.hasError && !accountsAsync.hasValue) {
+      return Center(
+        child: TextButton(
+          onPressed: () => ref.invalidate(accountsProvider),
+          child: const Text('Retry loading balances'),
+        ),
+      );
+    }
+    return SafeArea(
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 104),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: c.primary,
+              borderRadius: BorderRadius.circular(24),
+            ),
+            child: DefaultTextStyle(
+              style: theme.textTheme.titleMedium!.copyWith(
+                color: c.onPrimary,
                 fontWeight: FontWeight.w700,
               ),
-            ),
-            Text(
-              'Kanakkan Ledger',
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ],
-        ),
-      ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
-        children: [
-          // Total Balance Hero Card
-          Container(
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              color: theme.colorScheme.primary,
-              borderRadius: BorderRadius.circular(20),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Total Available Balance',
-                  style: theme.textTheme.labelLarge?.copyWith(
-                    color: theme.colorScheme.onPrimary.withValues(alpha: 0.85),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Expanded(child: Text('Total balance')),
+                      IconButton(
+                        tooltip: hidden ? 'Show balances' : 'Hide balances',
+                        onPressed: () => setState(() => hidden = !hidden),
+                        icon: AppIcon(
+                          hidden
+                              ? HugeIcons.strokeRoundedViewOff
+                              : HugeIcons.strokeRoundedView,
+                          color: c.onPrimary,
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  CurrencyUtils.formatPaise(totalPaise, showDecimals: true),
-                  style: theme.textTheme.headlineLarge?.copyWith(
-                    color: theme.colorScheme.onPrimary,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Across ${accounts.length} account${accounts.length == 1 ? '' : 's'}',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onPrimary.withValues(alpha: 0.8),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          // Salary & Savings Status Card
-          if (summary == null)
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Row(
-                  children: [
-                    CircleAvatar(
-                      backgroundColor: theme.colorScheme.secondaryContainer,
-                      child: Icon(
-                        Icons.savings_outlined,
-                        color: theme.colorScheme.onSecondaryContainer,
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      money(totalPaise),
+                      style: const TextStyle(
+                        fontSize: 36,
+                        fontWeight: FontWeight.w800,
                       ),
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                  ),
+                  InkWell(
+                    onTap: hidden ? null : details,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      child: Row(
                         children: [
-                          const Text(
-                            'Track Salary & Savings',
-                            style: TextStyle(fontWeight: FontWeight.w700),
-                          ),
-                          Text(
-                            'Set your monthly salary & savings target to see daily safe spend.',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
+                          for (final item in [
+                            ('Cash', cashPaise),
+                            ('Bank', bankPaise),
+                          ])
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [Text(item.$1), Text(money(item.$2))],
+                              ),
                             ),
-                          ),
                         ],
                       ),
                     ),
-                    TextButton(
-                      onPressed: () => SalaryGoalSheet.show(context),
-                      child: const Text('Set'),
+                  ),
+                  Material(
+                    color: c.secondaryContainer,
+                    borderRadius: BorderRadius.circular(14),
+                    child: ListTile(
+                      onTap: () => SalaryGoalSheet.show(context),
+                      textColor: c.onSecondaryContainer,
+                      title: Text(
+                        summary == null
+                            ? 'Set salary & goal'
+                            : 'Safe to spend today',
+                      ),
+                      subtitle: summary == null
+                          ? null
+                          : Text(
+                              money(summary.dailySafePaise),
+                              style: TextStyle(
+                                color: c.onSecondaryContainer,
+                                fontSize: 21,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                      trailing: summary == null
+                          ? const AppIcon(HugeIcons.strokeRoundedArrowRight01)
+                          : Text('${summary.daysLeft} days left'),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-            )
-          else
-            _SalarySavingsCard(summary: summary),
-
+            ),
+          ),
           if (salaryCredit != null) ...[
             const SizedBox(height: 12),
             Card(
@@ -177,8 +237,8 @@ class HomeScreen extends ConsumerWidget {
               child: ListTile(
                 leading: CircleAvatar(
                   backgroundColor: theme.colorScheme.primaryContainer,
-                  child: Icon(
-                    Icons.payments_outlined,
+                  child: AppIcon(
+                    HugeIcons.strokeRoundedMoney01,
                     color: theme.colorScheme.onPrimaryContainer,
                   ),
                 ),
@@ -198,20 +258,24 @@ class HomeScreen extends ConsumerWidget {
           if (summary != null && summary.untaggedCount > 0) ...[
             const SizedBox(height: 12),
             Card(
-              color: Colors.amber.shade50,
+              color: c.secondaryContainer,
               child: ListTile(
-                leading: Icon(Icons.label_important_outline,
-                    color: Colors.amber.shade900),
+                leading: AppIcon(
+                  HugeIcons.strokeRoundedLabel,
+                  color: c.onSecondaryContainer,
+                ),
                 title: Text(
                   '${summary.untaggedCount} untagged spend${summary.untaggedCount == 1 ? '' : 's'}',
                   style: TextStyle(
                     fontWeight: FontWeight.w600,
-                    color: Colors.amber.shade900,
+                    color: c.onSecondaryContainer,
                   ),
                 ),
-                subtitle: const Text('Tap to classify as Need, Want, or Saving'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: onOpenSpends,
+                subtitle: const Text(
+                  'Tap to classify as Need, Want, or Saving',
+                ),
+                trailing: const AppIcon(HugeIcons.strokeRoundedArrowRight01),
+                onTap: widget.onOpenSpends,
               ),
             ),
           ],
@@ -236,77 +300,105 @@ class HomeScreen extends ConsumerWidget {
             ),
           ],
 
-          const SizedBox(height: 20),
-          Text(
-            'Your Accounts',
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: 8),
-          if (accounts.isEmpty)
-            const Card(
+          const SizedBox(height: 16),
+          Card(
+            child: InkWell(
+              onTap: insights,
+              borderRadius: BorderRadius.circular(18),
               child: Padding(
-                padding: EdgeInsets.all(16),
-                child: Text('No accounts added yet.'),
-              ),
-            )
-          else
-            ...accounts.map(
-              (acc) => Card(
-                margin: const EdgeInsets.only(bottom: 8),
-                child: ListTile(
-                  leading: CircleAvatar(
-                    backgroundColor: theme.colorScheme.primaryContainer,
-                    child: Icon(
-                      acc.isCash
-                          ? Icons.account_balance_wallet_outlined
-                          : Icons.account_balance_outlined,
-                      color: theme.colorScheme.onPrimaryContainer,
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            "Today’s spending",
+                            style: theme.textTheme.titleMedium,
+                          ),
+                        ),
+                        Flexible(
+                          child: Text(
+                            money(todayPaise),
+                            style: theme.textTheme.titleLarge,
+                          ),
+                        ),
+                        const AppIcon(HugeIcons.strokeRoundedArrowRight01),
+                      ],
                     ),
-                  ),
-                  title: Text(
-                    acc.name,
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  subtitle: Text(
-                    acc.isCash
-                        ? 'Cash in hand'
-                        : (acc.last4 != null
-                            ? 'A/c ••${acc.last4}'
-                            : 'Bank account'),
-                  ),
-                  trailing: Text(
-                    CurrencyUtils.formatPaise(
-                      acc.balancePaise,
-                      showDecimals: true,
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        for (final d in days)
+                          Expanded(
+                            child: Column(
+                              children: [
+                                SizedBox(
+                                  height: 74,
+                                  child: Align(
+                                    alignment: Alignment.bottomCenter,
+                                    child: Container(
+                                      margin: const EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                      ),
+                                      height: peak == 0
+                                          ? 2
+                                          : 2 + 72 * byDay[d]! / peak,
+                                      decoration: BoxDecoration(
+                                        color: d == today
+                                            ? c.onPrimaryContainer
+                                            : c.secondary,
+                                        borderRadius: BorderRadius.circular(7),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                FittedBox(
+                                  child: Text(
+                                    DateFormat('EEE').format(d),
+                                    style: TextStyle(
+                                      color: d == today
+                                          ? c.onPrimaryContainer
+                                          : c.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
                     ),
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
+                  ],
                 ),
               ),
             ),
-
-          const SizedBox(height: 20),
-          Text(
-            'Recent Activity',
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w600,
-            ),
           ),
-          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Recent Activity',
+                  style: theme.textTheme.titleLarge,
+                ),
+              ),
+              TextButton(
+                onPressed: widget.onOpenSpends,
+                child: const Text('See all'),
+              ),
+            ],
+          ),
           const PendingRows('entry:'),
           const PendingRows('cycle:'),
-          if (recentTxns.isEmpty && !drafts.keys.any((k) => k.startsWith('entry:')))
+          if (recentTxns.isEmpty &&
+              !drafts.keys.any((k) => k.startsWith('entry:')))
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(20),
                 child: Column(
                   children: [
-                    Icon(
-                      Icons.receipt_long_outlined,
+                    AppIcon(
+                      HugeIcons.strokeRoundedReceiptText,
                       size: 36,
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
@@ -327,7 +419,9 @@ class HomeScreen extends ConsumerWidget {
               ),
             )
           else
-            ...recentTxns.take(5).map(
+            ...recentTxns
+                .take(5)
+                .map(
                   (txn) => Card(
                     margin: const EdgeInsets.only(bottom: 8),
                     child: ListTile(
@@ -337,11 +431,13 @@ class HomeScreen extends ConsumerWidget {
                         style: const TextStyle(fontWeight: FontWeight.w600),
                       ),
                       subtitle: Text(
-                        isOwnMove(txn) ? 'Transfer' : switch (txn.type) {
-                          'credit' => 'Income',
-                          'transfer' => 'Friend / Transfer',
-                          _ => txn.bucket?.toUpperCase() ?? 'UNTAGGED',
-                        },
+                        isOwnMove(txn)
+                            ? 'Transfer'
+                            : switch (txn.type) {
+                                'credit' => 'Income',
+                                'transfer' => 'Friend / Transfer',
+                                _ => txn.bucket?.toUpperCase() ?? 'UNTAGGED',
+                              },
                       ),
                       trailing: Text(
                         CurrencyUtils.formatPaise(
@@ -353,7 +449,7 @@ class HomeScreen extends ConsumerWidget {
                         style: TextStyle(
                           fontWeight: FontWeight.w700,
                           color: txn.type == 'credit'
-                              ? Colors.green.shade700
+                              ? c.onPrimaryContainer
                               : theme.colorScheme.onSurface,
                         ),
                       ),
@@ -362,139 +458,6 @@ class HomeScreen extends ConsumerWidget {
                 ),
         ],
       ),
-    );
-  }
-}
-
-class _SalarySavingsCard extends StatelessWidget {
-  final CycleSummary summary;
-
-  const _SalarySavingsCard({required this.summary});
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final salary = summary.cycle.salaryAmountPaise;
-    final spentRatio =
-        salary > 0 ? (summary.totalSpentPaise / salary).clamp(0.0, 1.0) : 0.0;
-
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Text(
-                  'Salary & Savings',
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const Spacer(),
-                InkWell(
-                  borderRadius: BorderRadius.circular(20),
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => const SpendingInsightsScreen(),
-                    ),
-                  ),
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.primaryContainer,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          'View Insights',
-                          style: TextStyle(
-                            color: theme.colorScheme.onPrimaryContainer,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        Icon(
-                          Icons.arrow_forward_rounded,
-                          size: 14,
-                          color: theme.colorScheme.onPrimaryContainer,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            LinearProgressIndicator(
-              value: spentRatio,
-              minHeight: 8,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                _MiniStat(
-                  label: 'Spent',
-                  value: CurrencyUtils.formatPaise(summary.totalSpentPaise),
-                ),
-                _MiniStat(
-                  label: 'Salary',
-                  value: CurrencyUtils.formatPaise(salary),
-                ),
-                _MiniStat(
-                  label: 'Safe / day (${summary.daysLeft}d)',
-                  value: CurrencyUtils.formatPaise(summary.dailySafePaise),
-                ),
-              ],
-            ),
-            if (summary.upcomingBillsPaise > 0) ...[
-              const SizedBox(height: 8),
-              Text(
-                'Includes ${CurrencyUtils.formatPaise(summary.upcomingBillsPaise)} reserved for upcoming regular bills.',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _MiniStat extends StatelessWidget {
-  final String label;
-  final String value;
-
-  const _MiniStat({required this.label, required this.value});
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: theme.textTheme.labelSmall?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-        ),
-        Text(
-          value,
-          style: theme.textTheme.titleSmall?.copyWith(
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-      ],
     );
   }
 }
@@ -551,11 +514,12 @@ class _FriendLoanCard extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 8),
       child: ListTile(
         leading: CircleAvatar(
-          backgroundColor:
-              isLent ? Colors.teal.shade50 : Colors.orange.shade50,
-          child: Icon(
-            isLent ? Icons.call_received_rounded : Icons.call_made_rounded,
-            color: isLent ? Colors.teal.shade700 : Colors.orange.shade800,
+          backgroundColor: theme.colorScheme.primaryContainer,
+          child: AppIcon(
+            isLent
+                ? HugeIcons.strokeRoundedArrowDownLeft01
+                : HugeIcons.strokeRoundedArrowUpRight01,
+            color: theme.colorScheme.onPrimaryContainer,
           ),
         ),
         title: Text(
@@ -572,7 +536,7 @@ class _FriendLoanCard extends StatelessWidget {
                 ),
               )
             : null,
-        trailing: FilledButton.tonal(
+        trailing: TextButton(
           onPressed: () => _handleSettle(context),
           child: Text(isLent ? 'Returned' : 'Repaid'),
         ),

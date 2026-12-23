@@ -1,15 +1,23 @@
+import 'package:hugeicons/hugeicons.dart';
+import 'package:kanakkan/core/widgets/app_icon.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// UI-only drafts. A pending amount never reaches the sync or analytics providers.
-final draftsProvider = NotifierProvider<Drafts, Map<String, String>>(Drafts.new);
+final draftsProvider = NotifierProvider<Drafts, Map<String, String>>(
+  Drafts.new,
+);
 
 class Drafts extends Notifier<Map<String, String>> {
   @override
   Map<String, String> build() => const {};
 
-  Future<bool> save(String key, String value, Future<void> Function() persist,
-      void Function() failed) async {
+  Future<bool> save(
+    String key,
+    String value,
+    Future<void> Function() persist,
+    void Function() failed,
+  ) async {
     if (state.containsKey(key)) {
       failed();
       return false;
@@ -28,15 +36,22 @@ class Drafts extends Notifier<Map<String, String>> {
 }
 
 Future<bool> previewSave(
-  BuildContext context, WidgetRef ref, String key, String value,
+  BuildContext context,
+  WidgetRef ref,
+  String key,
+  String value,
   Future<void> Function() persist,
 ) {
   final messenger = ScaffoldMessenger.of(context);
   return ref.read(draftsProvider.notifier).save(key, value, persist, () {
     if (messenger.mounted) {
-      messenger.showSnackBar(const SnackBar(
-        content: Text('Could not save changes. Previous values restored. Please retry.'),
-      ));
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Could not save changes. Previous values restored. Please retry.',
+          ),
+        ),
+      );
     }
   });
 }
@@ -47,14 +62,20 @@ class PendingRows extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final rows = ref.watch(draftsProvider).entries.where((e) => e.key.startsWith(prefix));
-    return Column(mainAxisSize: MainAxisSize.min, children: [
-      for (final row in rows)
-        ListTile(
-          leading: const Icon(Icons.schedule),
-          title: Text(row.value),
-          subtitle: const Text('Saving…'),
-        ),
-    ]);
+    final rows = ref
+        .watch(draftsProvider)
+        .entries
+        .where((e) => e.key.startsWith(prefix));
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final row in rows)
+          ListTile(
+            leading: const AppIcon(HugeIcons.strokeRoundedClock01),
+            title: Text(row.value),
+            subtitle: const Text('Saving…'),
+          ),
+      ],
+    );
   }
 }

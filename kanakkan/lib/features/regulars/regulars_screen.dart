@@ -1,3 +1,5 @@
+import 'package:hugeicons/hugeicons.dart';
+import 'package:kanakkan/core/widgets/app_icon.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
@@ -98,15 +100,20 @@ class RegularsScreen extends ConsumerWidget {
       final title = titleCtrl.text.trim();
       final amountPaise = CurrencyUtils.parseRupeesToPaise(amountCtrl.text);
       if (title.isNotEmpty && amountPaise > 0 && context.mounted) {
-        await previewSave(context, ref, 'bill:$title',
-            '$title • ${CurrencyUtils.formatPaise(amountPaise)}', () => ref
-            .read(ledgerDaoProvider)
-            .addRecurringBill(
-              title: title,
-              expectedAmountPaise: amountPaise,
-              cadence: cadence,
-              nextDueDate: dueDate,
-            ));
+        await previewSave(
+          context,
+          ref,
+          'bill:$title',
+          '$title • ${CurrencyUtils.formatPaise(amountPaise)}',
+          () => ref
+              .read(ledgerDaoProvider)
+              .addRecurringBill(
+                title: title,
+                expectedAmountPaise: amountPaise,
+                cadence: cadence,
+                nextDueDate: dueDate,
+              ),
+        );
       }
     }
 
@@ -168,7 +175,7 @@ class RegularsScreen extends ConsumerWidget {
           for (final k in linked)
             ListTile(
               title: Text(k),
-              trailing: const Icon(Icons.link_off),
+              trailing: const AppIcon(HugeIcons.strokeRoundedUnlink01),
               onTap: () => Navigator.pop(ctx, k),
             ),
         ],
@@ -301,7 +308,7 @@ class RegularsScreen extends ConsumerWidget {
                       style: Theme.of(ctx).textTheme.titleLarge,
                     ),
                     TextButton.icon(
-                      icon: const Icon(Icons.link),
+                      icon: const AppIcon(HugeIcons.strokeRoundedLink01),
                       label: const Text('Link Another Name / Unlink'),
                       onPressed: () => _manageLinks(ctx, ref, _key(rows.first)),
                     ),
@@ -412,7 +419,7 @@ class RegularsScreen extends ConsumerWidget {
                   ),
                   FilledButton.tonalIcon(
                     onPressed: () => _showAddBillDialog(context, ref),
-                    icon: const Icon(Icons.add_rounded, size: 18),
+                    icon: const AppIcon(HugeIcons.strokeRoundedAdd01, size: 18),
                     label: const Text('Add Bill'),
                   ),
                 ],
@@ -457,8 +464,8 @@ class RegularsScreen extends ConsumerWidget {
                         ),
                       ),
                       IconButton(
-                        icon: const Icon(
-                          Icons.delete_outline_rounded,
+                        icon: const AppIcon(
+                          HugeIcons.strokeRoundedDelete02,
                           size: 20,
                         ),
                         onPressed: () => ref

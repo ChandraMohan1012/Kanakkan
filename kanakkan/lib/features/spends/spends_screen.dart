@@ -1,3 +1,5 @@
+import 'package:hugeicons/hugeicons.dart';
+import 'package:kanakkan/core/widgets/app_icon.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
@@ -51,11 +53,13 @@ class _SpendsScreenState extends ConsumerState<SpendsScreen> {
     final drafts = ref.watch(draftsProvider);
     final filtered = transactions.where((t) {
       if (drafts.containsKey('entry:${t.id}')) return false;
-      if (_query.isNotEmpty &&
-          !(search[t.id] ?? '').contains(needle)) {
+      if (_query.isNotEmpty && !(search[t.id] ?? '').contains(needle)) {
         return false;
       }
-      if (isOwnMove(t)) return (_filter == 'all' || _filter == 'transfers') && t.type == 'debit';
+      if (isOwnMove(t)) {
+        return (_filter == 'all' || _filter == 'transfers') &&
+            t.type == 'debit';
+      }
       if (_filter == 'transfers') return false;
       switch (_filter) {
         case 'need':
@@ -74,7 +78,9 @@ class _SpendsScreenState extends ConsumerState<SpendsScreen> {
     }).toList();
 
     final filteredTotalPaise = filtered.fold<int>(0, (sum, t) {
-      if (isOwnMove(t)) return _filter == 'transfers' ? sum + t.amountPaise : sum;
+      if (isOwnMove(t)) {
+        return _filter == 'transfers' ? sum + t.amountPaise : sum;
+      }
       if (_filter == 'income') return sum + t.amountPaise;
       return t.type == 'debit' ? sum + t.amountPaise : sum;
     });
@@ -89,10 +95,10 @@ class _SpendsScreenState extends ConsumerState<SpendsScreen> {
               controller: _searchController,
               decoration: InputDecoration(
                 hintText: 'Search payee...',
-                prefixIcon: const Icon(Icons.search_rounded),
+                prefixIcon: const AppIcon(HugeIcons.strokeRoundedSearch01),
                 suffixIcon: _query.isNotEmpty
                     ? IconButton(
-                        icon: const Icon(Icons.clear_rounded),
+                        icon: const AppIcon(HugeIcons.strokeRoundedCancel01),
                         onPressed: () {
                           _searchController.clear();
                           setState(() => _query = '');
@@ -176,7 +182,11 @@ class _SpendsScreenState extends ConsumerState<SpendsScreen> {
                             style: const TextStyle(fontWeight: FontWeight.w600),
                           ),
                           subtitle: Text(
-                            '${isOwnMove(txn) ? 'TRANSFER' : txn.type == 'credit' ? 'INCOME' : (txn.bucket ?? 'UNTAGGED').toUpperCase()} • ${dateFmt.format(txn.timestamp)}',
+                            '${isOwnMove(txn)
+                                ? 'TRANSFER'
+                                : txn.type == 'credit'
+                                ? 'INCOME'
+                                : (txn.bucket ?? 'UNTAGGED').toUpperCase()} • ${dateFmt.format(txn.timestamp)}',
                           ),
                           trailing: Text(
                             CurrencyUtils.formatPaise(
@@ -188,7 +198,9 @@ class _SpendsScreenState extends ConsumerState<SpendsScreen> {
                             style: TextStyle(
                               fontWeight: FontWeight.w700,
                               color: txn.type == 'credit'
-                                  ? Colors.green.shade700
+                                  ? Theme.of(context)
+                                        .colorScheme
+                                        .onPrimaryContainer
                                   : theme.colorScheme.onSurface,
                             ),
                           ),

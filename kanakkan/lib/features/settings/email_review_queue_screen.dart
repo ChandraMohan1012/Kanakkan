@@ -1,3 +1,5 @@
+import 'package:hugeicons/hugeicons.dart';
+import 'package:kanakkan/core/widgets/app_icon.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,10 +11,7 @@ import '../../email/bank_email_parser.dart';
 import '../../providers/ledger_providers.dart';
 
 class EmailReviewQueueScreen extends ConsumerWidget {
-  const EmailReviewQueueScreen({
-    super.key,
-    required this.ownerScope,
-  });
+  const EmailReviewQueueScreen({super.key, required this.ownerScope});
 
   final String ownerScope;
 
@@ -21,8 +20,9 @@ class EmailReviewQueueScreen extends ConsumerWidget {
     final itemsAsync = ref.watch(pendingEmailReviewItemsProvider(ownerScope));
     final settings = ref.watch(userSettingsProvider).asData?.value;
     final accounts = ref.watch(accountsProvider).asData?.value ?? const [];
-    final bankAccounts =
-        accounts.where((a) => !a.isCash && a.isActive && !a.isDeleted).toList();
+    final bankAccounts = accounts
+        .where((a) => !a.isCash && a.isActive && !a.isDeleted)
+        .toList();
 
     return Scaffold(
       appBar: AppBar(title: const Text('Email Review Queue')),
@@ -50,7 +50,7 @@ class EmailReviewQueueScreen extends ConsumerWidget {
               final item = items[index];
               final isVerifiedDomain =
                   BankEmailParser.matchVerifiedBankByFrom(item.senderDomain) !=
-                      null;
+                  null;
 
               return Card(
                 child: Padding(
@@ -75,7 +75,9 @@ class EmailReviewQueueScreen extends ConsumerWidget {
                               fontSize: 12,
                               fontWeight: FontWeight.w700,
                               color: item.type == 'credit'
-                                  ? Colors.green
+                                  ? Theme.of(context)
+                                        .colorScheme
+                                        .onPrimaryContainer
                                   : Theme.of(context).colorScheme.primary,
                             ),
                           ),
@@ -116,12 +118,12 @@ class EmailReviewQueueScreen extends ConsumerWidget {
                             onPressed: !isVerifiedDomain || bankAccounts.isEmpty
                                 ? null
                                 : () => _approveWithAccountPicker(
-                                      context,
-                                      ref,
-                                      item,
-                                      bankAccounts,
-                                      settings?.trackingStartAt,
-                                    ),
+                                    context,
+                                    ref,
+                                    item,
+                                    bankAccounts,
+                                    settings?.trackingStartAt,
+                                  ),
                             child: const Text('Approve'),
                           ),
                         ],
@@ -160,10 +162,10 @@ class EmailReviewQueueScreen extends ConsumerWidget {
               for (final a in bankAccounts)
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: Icon(
+                  leading: AppIcon(
                     selected?.id == a.id
-                        ? Icons.radio_button_checked_rounded
-                        : Icons.radio_button_off_rounded,
+                        ? HugeIcons.strokeRoundedRadioButton
+                        : HugeIcons.strokeRoundedCircle,
                   ),
                   title: Text(a.name),
                   subtitle: Text('A/c ••${a.last4 ?? 'Missing'}'),
@@ -186,7 +188,9 @@ class EmailReviewQueueScreen extends ConsumerWidget {
     );
 
     if (confirmed == null || !context.mounted) return;
-    final outcome = await ref.read(ledgerDaoProvider).approveEmailReviewItem(
+    final outcome = await ref
+        .read(ledgerDaoProvider)
+        .approveEmailReviewItem(
           id: item.id,
           ownerScope: ownerScope,
           overrideBankName: confirmed.name,

@@ -357,29 +357,90 @@ class LedgerDao {
     required String name,
     required String bucket, // 'need', 'want', 'saving', or 'income'
   }) async {
-    await db
-        .into(db.categories)
-        .insert(
-          CategoriesCompanion.insert(
-            id: _uuid.v4(),
-            name: name.trim(),
-            bucket: bucket,
-            isSystem: const Value(false),
-            updatedAt: Value(DateTime.now()),
-          ),
-        );
+    await db.transaction(() async {
+      await validateCategory(name, bucket);
+      await db
+          .into(db.categories)
+          .insert(
+            CategoriesCompanion.insert(
+              id: _uuid.v4(),
+              name: name.trim(),
+              bucket: bucket,
+              isSystem: const Value(false),
+              updatedAt: Value(DateTime.now()),
+            ),
+          );
+    });
+  }
+
+  Future<void> validateCategory(
+    String name,
+    String bucket, {
+    String? exceptId,
+  }) async {
+    if (name.trim().isEmpty ||
+        !const {'need', 'want', 'saving', 'income'}.contains(bucket)) {
+      throw ArgumentError('Enter a name and choose a valid type.');
+    }
+    final rows = await (db.select(
+      db.categories,
+    )..where((c) => c.isDeleted.equals(false) & c.bucket.equals(bucket))).get();
+    if (rows.any(
+      (c) =>
+          c.id != exceptId &&
+          c.name.trim().toLowerCase() == name.trim().toLowerCase(),
+    )) {
+      throw StateError('This category already exists in that type.');
+    }
+  }
+
+  Future<void> changeCategory(
+    Category original, {
+    required String name,
+    required String bucket,
+    bool remove = false,
+  }) async {
+    await db.transaction(() async {
+      final current = await (db.select(
+        db.categories,
+      )..where((c) => c.id.equals(original.id))).getSingleOrNull();
+      if (current == null || current.isDeleted || current != original) {
+        throw StateError('Category changed. Reopen it and try again.');
+      }
+      if (!remove) await validateCategory(name, bucket, exceptId: current.id);
+      final now = DateTime.now();
+      if (remove || bucket != current.bucket) {
+        await (db.update(db.payeeRules)..where(
+              (r) =>
+                  r.categoryId.equals(current.id) & r.isDeleted.equals(false),
+            ))
+            .write(
+              PayeeRulesCompanion(
+                categoryId: const Value(null),
+                updatedAt: Value(now),
+                isSynced: const Value(false),
+              ),
+            );
+      }
+      await (db.update(
+        db.categories,
+      )..where((c) => c.id.equals(current.id))).write(
+        CategoriesCompanion(
+          name: Value(remove ? current.name : name.trim()),
+          bucket: Value(remove ? current.bucket : bucket),
+          isDeleted: Value(remove),
+          updatedAt: Value(now),
+          isSynced: const Value(false),
+        ),
+      );
+    });
   }
 
   Future<void> deleteCategory(String id) async {
-    await (db.update(
+    final c = await (db.select(
       db.categories,
-    )..where((c) => c.id.equals(id) & c.isSystem.equals(false))).write(
-      CategoriesCompanion(
-        isDeleted: const Value(true),
-        updatedAt: Value(DateTime.now()),
-        isSynced: const Value(false),
-      ),
-    );
+    )..where((r) => r.id.equals(id))).getSingle();
+    await changeCategory(c, name: c.name, bucket: c.bucket, remove: true);
   }
 
   Future<void> addAccount(BankSetupInput input) async {
@@ -1032,12 +1093,8 @@ class LedgerDao {
       await db.delete(db.salaryCycles).go();
       await db.delete(db.accounts).go();
       await db.delete(db.unreadableSms).go();
-      await (db.delete(
-        db.categories,
-      )..where((c) => c.isSystem.equals(false))).go();
-      await db
-          .update(db.categories)
-          .write(const CategoriesCompanion(isSynced: Value(false)));
+      await db.delete(db.categories).go();
+      await db.resetCategories();
       await db
           .into(db.userSettings)
           .insertOnConflictUpdate(
@@ -2486,9 +2543,9 @@ class LedgerDao {
     final loans = await (db.select(
       db.friendLoans,
     )..where((f) => f.isSynced.equals(false))).get();
-    final customCategories = await (db.select(
+    final dirtyCategories = await (db.select(
       db.categories,
-    )..where((c) => c.isSystem.equals(false) & c.isSynced.equals(false))).get();
+    )..where((c) => c.isSynced.equals(false))).get();
 
     final referencedCatIds = <String>{
       for (final t in txns)
@@ -2498,7 +2555,7 @@ class LedgerDao {
     };
 
     final categoriesById = <String, Category>{
-      for (final c in customCategories) c.id: c,
+      for (final c in dirtyCategories) c.id: c,
     };
     final missingCategoryIds = <String>[];
     if (referencedCatIds.isNotEmpty) {

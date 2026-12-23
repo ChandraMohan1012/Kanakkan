@@ -1,3 +1,5 @@
+import 'package:hugeicons/hugeicons.dart';
+import 'package:kanakkan/core/widgets/app_icon.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
@@ -44,7 +46,10 @@ class BalanceAdjustmentsScreen extends ConsumerWidget {
               final isPositive = (signedPaise ?? 0) >= 0;
               final amountText = signedPaise != null
                   ? '${isPositive ? '+' : '-'}${CurrencyUtils.formatPaise(signedPaise.abs(), showDecimals: true)}'
-                  : CurrencyUtils.formatPaise(adj.amountPaise, showDecimals: true);
+                  : CurrencyUtils.formatPaise(
+                      adj.amountPaise,
+                      showDecimals: true,
+                    );
               final accountName = accountNames[adj.accountId] ?? 'Bank Account';
 
               return Card(
@@ -53,7 +58,10 @@ class BalanceAdjustmentsScreen extends ConsumerWidget {
                     backgroundColor: Theme.of(context)
                         .colorScheme
                         .secondaryContainer,
-                    child: const Icon(Icons.sync_alt_rounded, size: 20),
+                    child: const AppIcon(
+                      HugeIcons.strokeRoundedExchange01,
+                      size: 20,
+                    ),
                   ),
                   title: Text(
                     accountName,
@@ -68,7 +76,7 @@ class BalanceAdjustmentsScreen extends ConsumerWidget {
                     style: TextStyle(
                       fontWeight: FontWeight.w700,
                       color: isPositive
-                          ? Colors.green.shade700
+                          ? Theme.of(context).colorScheme.onPrimaryContainer
                           : Theme.of(context).colorScheme.error,
                     ),
                   ),

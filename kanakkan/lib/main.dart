@@ -1,3 +1,5 @@
+import 'providers/palette_provider.dart';
+
 import 'dart:async';
 import 'dart:io';
 
@@ -74,8 +76,8 @@ class KanakkanApp extends ConsumerWidget {
           ? (context, child) => DeviceLock(child: child!)
           : null,
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.lightTheme,
-      darkTheme: AppTheme.darkTheme,
+      theme: themeFor(ref.watch(paletteProvider), Brightness.light),
+      darkTheme: themeFor(ref.watch(paletteProvider), Brightness.dark),
       themeMode: themeMode,
       home: const AppGate(),
     );

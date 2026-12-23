@@ -1,13 +1,12 @@
+import 'package:hugeicons/hugeicons.dart';
+import 'package:kanakkan/core/widgets/app_icon.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/constants/bank_catalog.dart';
 
 /// Opens a modal bottom sheet displaying bank-specific SMS, Email, and UPI
 /// capture instructions for [bank].
-Future<void> showBankSetupGuideSheet(
-  BuildContext context,
-  BankProfile bank,
-) {
+Future<void> showBankSetupGuideSheet(BuildContext context, BankProfile bank) {
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -39,8 +38,8 @@ class _BankSetupGuideSheet extends StatelessWidget {
               children: [
                 CircleAvatar(
                   backgroundColor: theme.colorScheme.primaryContainer,
-                  child: Icon(
-                    Icons.account_balance_rounded,
+                  child: AppIcon(
+                    HugeIcons.strokeRoundedBank,
                     color: theme.colorScheme.onPrimaryContainer,
                   ),
                 ),
@@ -70,7 +69,9 @@ class _BankSetupGuideSheet extends StatelessWidget {
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
-                color: theme.colorScheme.primaryContainer.withValues(alpha: 0.4),
+                color: theme.colorScheme.primaryContainer.withValues(
+                  alpha: 0.4,
+                ),
                 borderRadius: BorderRadius.circular(14),
               ),
               child: Text(
@@ -88,13 +89,19 @@ class _BankSetupGuideSheet extends StatelessWidget {
                 children: [
                   for (final sender in bank.smsSenders)
                     Chip(
-                      avatar: const Icon(Icons.sms_outlined, size: 16),
+                      avatar: const AppIcon(
+                        HugeIcons.strokeRoundedBubbleChat,
+                        size: 16,
+                      ),
                       label: Text('SMS: $sender'),
                       visualDensity: VisualDensity.compact,
                     ),
                   for (final domain in bank.emailDomains)
                     Chip(
-                      avatar: const Icon(Icons.mail_outline_rounded, size: 16),
+                      avatar: const AppIcon(
+                        HugeIcons.strokeRoundedMail01,
+                        size: 16,
+                      ),
                       label: Text(domain),
                       visualDensity: VisualDensity.compact,
                     ),
@@ -103,19 +110,19 @@ class _BankSetupGuideSheet extends StatelessWidget {
             ],
             const SizedBox(height: 18),
             _StepSection(
-              icon: Icons.sms_rounded,
+              icon: HugeIcons.strokeRoundedBubbleChat,
               title: '1. Enable Instant SMS Alerts',
               steps: bank.smsSetupSteps,
             ),
             const SizedBox(height: 16),
             _StepSection(
-              icon: Icons.mark_email_read_outlined,
+              icon: HugeIcons.strokeRoundedMailCheck,
               title: '2. Enable Email Alerts (Gmail Sync)',
               steps: bank.emailSetupSteps,
             ),
             const SizedBox(height: 16),
             const _StepSection(
-              icon: Icons.notifications_active_outlined,
+              icon: HugeIcons.strokeRoundedNotification02,
               title: '3. UPI Notification Backup',
               steps: [
                 'Keep Notification Listener enabled for GPay, PhonePe, Paytm, or CRED in Settings → Auto-Tracking.',
@@ -141,7 +148,7 @@ class _StepSection extends StatelessWidget {
     required this.steps,
   });
 
-  final IconData icon;
+  final List<List<dynamic>> icon;
   final String title;
   final List<String> steps;
 
@@ -153,7 +160,7 @@ class _StepSection extends StatelessWidget {
       children: [
         Row(
           children: [
-            Icon(icon, size: 18, color: theme.colorScheme.primary),
+            AppIcon(icon, size: 18, color: theme.colorScheme.primary),
             const SizedBox(width: 8),
             Text(
               title,
@@ -178,10 +185,7 @@ class _StepSection extends StatelessWidget {
                   ),
                 ),
                 Expanded(
-                  child: Text(
-                    steps[i],
-                    style: theme.textTheme.bodyMedium,
-                  ),
+                  child: Text(steps[i], style: theme.textTheme.bodyMedium),
                 ),
               ],
             ),

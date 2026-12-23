@@ -46,7 +46,7 @@ dependencies:
   uuid: ^4.7.0
   crypto: ^3.0.8
   supabase_flutter: ^2.18.4
-  google_fonts: ^6.2.1
+  hugeicons: 4.5.0
   http: ^1.7.0
   google_sign_in: ^7.2.0
 
@@ -78,6 +78,12 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+  fonts:
+    - family: Manrope
+      fonts:
+        - asset: assets/Manrope.ttf
+  assets:
+    - assets/Manrope-OFL.txt
 
   # To add assets to your application, add an assets section, like this:
   # assets:
