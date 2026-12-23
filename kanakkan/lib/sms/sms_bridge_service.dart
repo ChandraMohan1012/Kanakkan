@@ -355,7 +355,9 @@ class SmsBridgeService {
     }
     final debit = match[1]!.toLowerCase().startsWith('dr');
     if (txn.type != (debit ? 'debit' : 'credit') ||
-        match[5]!.toLowerCase() != (debit ? 'to' : 'from')) return false;
+        match[5]!.toLowerCase() != (debit ? 'to' : 'from')) {
+      return false;
+    }
     final ist = sms.timestamp.toUtc().add(const Duration(hours: 5, minutes: 30));
     final year = int.parse(match[4]!);
     return ist.day == int.parse(match[2]!) && ist.month == int.parse(match[3]!) &&
