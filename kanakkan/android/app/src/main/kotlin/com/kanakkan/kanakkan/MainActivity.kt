@@ -7,6 +7,9 @@ import android.content.pm.PackageManager
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import io.flutter.embedding.android.FlutterFragmentActivity
 import android.view.WindowManager
 import io.flutter.embedding.engine.FlutterEngine
@@ -48,9 +51,23 @@ class MainActivity : FlutterFragmentActivity() {
         observingInbox = false
     }
 
+    private fun applyImmersiveNavigation() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.navigationBars())
+    }
+
     override fun onResume() {
         super.onResume()
         observeInbox()
+        applyImmersiveNavigation()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyImmersiveNavigation()
     }
 
     override fun onPause() {
@@ -69,6 +86,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
+        applyImmersiveNavigation()
         ContextCompat.registerReceiver(
             this, screenReceiver, android.content.IntentFilter(Intent.ACTION_SCREEN_OFF),
             ContextCompat.RECEIVER_NOT_EXPORTED

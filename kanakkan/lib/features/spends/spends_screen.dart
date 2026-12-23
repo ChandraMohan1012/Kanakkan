@@ -118,30 +118,28 @@ class _SpendsScreenState extends ConsumerState<SpendsScreen> {
               onChanged: (v) => setState(() => _query = v.trim()),
             ),
           ),
-          Padding(
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  for (final (key, label) in const [
-                    ('all', 'All'),
-                    ('need', 'Need'),
-                    ('want', 'Want'),
-                    ('saving', 'Saving'),
-                    ('untagged', 'Untagged'),
-                    ('income', 'Income'),
-                    ('transfers', 'Transfers'),
-                  ])
-                    ChoiceChip(
-                      label: Text(label),
-                      selected: _filter == key,
-                      onSelected: (_) => setState(() => _filter = key),
-                    ),
+            child: Row(
+              children: [
+                for (final (i, item) in const [
+                  ('all', 'All'),
+                  ('need', 'Need'),
+                  ('want', 'Want'),
+                  ('saving', 'Saving'),
+                  ('untagged', 'Untagged'),
+                  ('income', 'Income'),
+                  ('transfers', 'Transfers'),
+                ].indexed) ...[
+                  if (i > 0) const SizedBox(width: 8),
+                  ChoiceChip(
+                    label: Text(item.$2, maxLines: 1, softWrap: false),
+                    selected: _filter == item.$1,
+                    onSelected: (_) => setState(() => _filter = item.$1),
+                  ),
                 ],
-              ),
+              ],
             ),
           ),
           Padding(

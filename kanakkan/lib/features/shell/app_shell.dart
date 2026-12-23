@@ -56,10 +56,7 @@ class _AppShellState extends ConsumerState<AppShell>
   }
 
   void _applySystemUiPolicy() {
-    SystemChrome.setEnabledSystemUIMode(
-      SystemUiMode.manual,
-      overlays: const [SystemUiOverlay.top],
-    );
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   }
 
   @override
@@ -215,6 +212,9 @@ class _AppShellState extends ConsumerState<AppShell>
   ];
 
   void _openTab(int i) {
+    if (i == 0) {
+      _homeKey.currentState?.popUntil((route) => route.isFirst);
+    }
     if (!_pages.hasClients || i == _currentIndex) return;
     _pages.jumpToPage(i); // Avoid tracking intermediate tabs on long jumps.
   }
