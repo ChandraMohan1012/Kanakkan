@@ -186,9 +186,6 @@ class _AppShellState extends ConsumerState<AppShell>
       value: SystemUiOverlayStyle(
         statusBarColor: Colors.transparent,
         statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
-        systemNavigationBarColor: theme.colorScheme.surface,
-        systemNavigationBarIconBrightness:
-            isDark ? Brightness.light : Brightness.dark,
       ),
       child: Scaffold(
         body: pages(),
