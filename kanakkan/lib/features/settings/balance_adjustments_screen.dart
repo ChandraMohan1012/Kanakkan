@@ -54,14 +54,9 @@ class BalanceAdjustmentsScreen extends ConsumerWidget {
 
               return Card(
                 child: ListTile(
-                  leading: CircleAvatar(
-                    backgroundColor: Theme.of(context)
-                        .colorScheme
-                        .secondaryContainer,
-                    child: const AppIcon(
-                      HugeIcons.strokeRoundedExchange01,
-                      size: 20,
-                    ),
+                  leading: const AppIcon(
+                    HugeIcons.strokeRoundedExchange01,
+                    size: 22,
                   ),
                   title: Text(
                     accountName,

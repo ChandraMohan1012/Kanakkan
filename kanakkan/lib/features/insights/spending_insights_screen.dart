@@ -285,12 +285,9 @@ class _InsightsState extends ConsumerState<SpendingInsightsScreen> {
             for (final entry in breakdown)
               ListTile(
                 contentPadding: EdgeInsets.zero,
-                leading: CircleAvatar(
-                  backgroundColor: c.primaryContainer,
-                  child: AppIcon(
-                    categoryIcon(categories[entry.key]?.iconName),
-                    color: c.onPrimaryContainer,
-                  ),
+                leading: AppIcon(
+                  categoryIcon(categories[entry.key]?.iconName),
+                  color: c.onPrimaryContainer,
                 ),
                 title: Text(categories[entry.key]?.name ?? 'Uncategorized'),
                 subtitle: Padding(

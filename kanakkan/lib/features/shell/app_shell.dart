@@ -57,7 +57,7 @@ class _AppShellState extends ConsumerState<AppShell>
 
   void _applySystemUiPolicy() {
     SystemChrome.setEnabledSystemUIMode(
-      SystemUiMode.immersiveSticky,
+      SystemUiMode.manual,
       overlays: const [SystemUiOverlay.top],
     );
   }
@@ -182,13 +182,24 @@ class _AppShellState extends ConsumerState<AppShell>
     ref.listen(pendingFriendLoansProvider, (_, _) => _scheduleDebouncedSync());
     ref.listen(categoriesProvider, (_, _) => _scheduleDebouncedSync());
 
-    return Scaffold(
-      body: pages(),
-      floatingActionButtonLocation: FloatingActionButtonLocation.startFloat,
-      floatingActionButton: (_currentIndex == 0 || _currentIndex == 1)
-          ? _addButton()
-          : null,
-      bottomNavigationBar: bottomTabs(context),
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+        systemNavigationBarColor: theme.colorScheme.surface,
+        systemNavigationBarIconBrightness:
+            isDark ? Brightness.light : Brightness.dark,
+      ),
+      child: Scaffold(
+        body: pages(),
+        floatingActionButtonLocation: FloatingActionButtonLocation.startFloat,
+        floatingActionButton: (_currentIndex == 0 || _currentIndex == 1)
+            ? _addButton()
+            : null,
+        bottomNavigationBar: bottomTabs(context),
+      ),
     );
   }
 

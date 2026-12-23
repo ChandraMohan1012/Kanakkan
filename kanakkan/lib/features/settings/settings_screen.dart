@@ -362,17 +362,12 @@ class SettingsScreen extends ConsumerWidget {
                 ))
                   ListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading: CircleAvatar(
-                      backgroundColor: Theme.of(ctx)
-                          .colorScheme
-                          .primaryContainer,
-                      child: AppIcon(
-                        a.isCash
-                            ? HugeIcons.strokeRoundedWallet01
-                            : HugeIcons.strokeRoundedBank,
-                        size: 20,
-                        color: Theme.of(ctx).colorScheme.onPrimaryContainer,
-                      ),
+                    leading: AppIcon(
+                      a.isCash
+                          ? HugeIcons.strokeRoundedWallet01
+                          : HugeIcons.strokeRoundedBank,
+                      size: 22,
+                      color: Theme.of(ctx).colorScheme.onPrimaryContainer,
                     ),
                     title: Text(
                       a.name,

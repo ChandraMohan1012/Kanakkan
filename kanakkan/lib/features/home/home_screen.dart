@@ -286,12 +286,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       alpha: 0.45,
                     ),
                     child: ListTile(
-                      leading: CircleAvatar(
-                        backgroundColor: theme.colorScheme.primaryContainer,
-                        child: AppIcon(
-                          HugeIcons.strokeRoundedMoney01,
-                          color: theme.colorScheme.onPrimaryContainer,
-                        ),
+                      leading: AppIcon(
+                        HugeIcons.strokeRoundedMoney01,
+                        color: theme.colorScheme.onPrimaryContainer,
                       ),
                       title: Text(
                         'Salary credit detected (${CurrencyUtils.formatPaise(salaryCredit.amountPaise)})',
@@ -496,16 +493,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                               horizontal: 12,
                             ),
                             visualDensity: const VisualDensity(vertical: -4),
-                            leading: CircleAvatar(
-                              backgroundColor: c.primaryContainer,
-                              child: AppIcon(
-                                isOwnMove(txn)
-                                    ? HugeIcons.strokeRoundedRefresh
-                                    : txn.type == 'credit'
-                                    ? HugeIcons.strokeRoundedUser
-                                    : categoryIcon(categories[txn.categoryId]),
-                                color: c.onPrimaryContainer,
-                              ),
+                            leading: AppIcon(
+                              isOwnMove(txn)
+                                  ? HugeIcons.strokeRoundedRefresh
+                                  : txn.type == 'credit'
+                                  ? HugeIcons.strokeRoundedUser
+                                  : categoryIcon(categories[txn.categoryId]),
+                              color: c.onPrimaryContainer,
                             ),
                             onTap: () => TagTransactionSheet.show(context, txn),
                             title: Text(
@@ -600,14 +594,11 @@ class _FriendLoanCard extends StatelessWidget {
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       child: ListTile(
-        leading: CircleAvatar(
-          backgroundColor: theme.colorScheme.primaryContainer,
-          child: AppIcon(
-            isLent
-                ? HugeIcons.strokeRoundedArrowDownLeft01
-                : HugeIcons.strokeRoundedArrowUpRight01,
-            color: theme.colorScheme.onPrimaryContainer,
-          ),
+        leading: AppIcon(
+          isLent
+              ? HugeIcons.strokeRoundedArrowDownLeft01
+              : HugeIcons.strokeRoundedArrowUpRight01,
+          color: theme.colorScheme.onPrimaryContainer,
         ),
         title: Text(
           isLent

@@ -36,12 +36,10 @@ class _BankSetupGuideSheet extends StatelessWidget {
           children: [
             Row(
               children: [
-                CircleAvatar(
-                  backgroundColor: theme.colorScheme.primaryContainer,
-                  child: AppIcon(
-                    HugeIcons.strokeRoundedBank,
-                    color: theme.colorScheme.onPrimaryContainer,
-                  ),
+                AppIcon(
+                  HugeIcons.strokeRoundedBank,
+                  size: 24,
+                  color: theme.colorScheme.onPrimaryContainer,
                 ),
                 const SizedBox(width: 12),
                 Expanded(

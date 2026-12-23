@@ -254,14 +254,10 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             width: 56,
             height: 56,
             alignment: Alignment.centerLeft,
-            child: CircleAvatar(
-              radius: 28,
-              backgroundColor: theme.colorScheme.surface,
-              child: AppIcon(
-                HugeIcons.strokeRoundedWallet01,
-                size: 28,
-                color: theme.colorScheme.onPrimaryContainer,
-              ),
+            child: AppIcon(
+              HugeIcons.strokeRoundedWallet01,
+              size: 28,
+              color: theme.colorScheme.onPrimaryContainer,
             ),
           ),
           const SizedBox(height: 16),
