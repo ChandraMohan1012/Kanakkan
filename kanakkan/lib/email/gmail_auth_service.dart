@@ -7,6 +7,13 @@ import 'package:google_sign_in/google_sign_in.dart';
 const String gmailReadonlyScope =
     'https://www.googleapis.com/auth/gmail.readonly';
 
+class GmailSignInCancelledException implements Exception {
+  final String message;
+  const GmailSignInCancelledException([this.message = 'Sign-in cancelled']);
+  @override
+  String toString() => message;
+}
+
 class GmailAccountInfo {
   final String email;
   final String? displayName;
@@ -101,19 +108,27 @@ class GoogleSignInGmailAuthClient implements GmailAuthClient {
   @override
   Future<GmailAccountInfo> connect() async {
     await _ensureInitialized();
-    final account = await GoogleSignIn.instance.authenticate(
-      scopeHint: const [gmailReadonlyScope],
-    );
-    await account.authorizationClient.authorizeScopes(
-      const [gmailReadonlyScope],
-    );
-    _account = account;
-    final normalizedEmail = account.email.trim().toLowerCase();
-    await _safeWriteEmail(normalizedEmail);
-    return GmailAccountInfo(
-      email: normalizedEmail,
-      displayName: account.displayName,
-    );
+    try {
+      final account = await GoogleSignIn.instance.authenticate(
+        scopeHint: const [gmailReadonlyScope],
+      );
+      await account.authorizationClient.authorizeScopes(
+        const [gmailReadonlyScope],
+      );
+      _account = account;
+      final normalizedEmail = account.email.trim().toLowerCase();
+      await _safeWriteEmail(normalizedEmail);
+      return GmailAccountInfo(
+        email: normalizedEmail,
+        displayName: account.displayName,
+      );
+    } on GoogleSignInException catch (e) {
+      if (e.code == GoogleSignInExceptionCode.canceled ||
+          e.code == GoogleSignInExceptionCode.interrupted) {
+        throw const GmailSignInCancelledException('Sign-in cancelled');
+      }
+      rethrow;
+    }
   }
 
   @override

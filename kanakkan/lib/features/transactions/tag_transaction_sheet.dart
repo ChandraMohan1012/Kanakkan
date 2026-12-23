@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/utils/currency_utils.dart';
 import '../../core/utils/transaction_semantics.dart';
 import '../../data/local/app_database.dart';
+import 'widgets/category_grid_selector.dart';
 import '../../data/remote/feature_usage_tracker.dart';
 import '../../providers/ledger_providers.dart';
 import '../../providers/optimistic.dart';
@@ -681,23 +682,34 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
             ],
             if (filteredCategories.isNotEmpty) ...[
               const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: filteredCategories
-                    .map(
-                      (cat) => FilterChip(
-                        label: Text(cat.name),
-                        selected: _categoryId == cat.id,
-                        onSelected: (selected) {
-                          setState(() {
-                            _categoryId = selected ? cat.id : null;
-                          });
-                        },
-                      ),
-                    )
-                    .toList(),
-              ),
+              if (_bucket == 'need')
+                CategoryGridSelector(
+                  categories: filteredCategories,
+                  selectedCategoryId: _categoryId,
+                  onSelected: (id) {
+                    setState(() {
+                      _categoryId = id;
+                    });
+                  },
+                )
+              else
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: filteredCategories
+                      .map(
+                        (cat) => FilterChip(
+                          label: Text(cat.name),
+                          selected: _categoryId == cat.id,
+                          onSelected: (selected) {
+                            setState(() {
+                              _categoryId = selected ? cat.id : null;
+                            });
+                          },
+                        ),
+                      )
+                      .toList(),
+                ),
             ],
             if (_type == 'debit')
               CheckboxListTile(

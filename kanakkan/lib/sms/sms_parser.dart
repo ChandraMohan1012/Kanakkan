@@ -68,6 +68,12 @@ class SmsParser {
     caseSensitive: false,
   );
 
+  static final RegExp _mandateStatusRegex = RegExp(
+    r'\b(?:mandate|autopay|auto-?pay|e-?mandate|standing\s+instruction)\b.*\b(?:revoked|cancelled|canceled|paused|suspended|created|registered|modified|expired|deactivated|deleted|set\s*up)\b|'
+    r'\b(?:revoked|cancelled|canceled|paused|suspended)\b.*\b(?:mandate|autopay|auto-?pay|e-?mandate|standing\s+instruction)\b',
+    caseSensitive: false,
+  );
+
   static final RegExp _bankContextRegex = RegExp(
     r'\b(a/c|acct|account|card|debited|credited|upi|imps|neft|rtgs|withdrawn|spent|thru|avl\.?\s*bal|avail\.?\s*bal)\b',
     caseSensitive: false,
@@ -133,6 +139,10 @@ class SmsParser {
 
     if (_promoRegex.hasMatch(normalized)) {
       return SmsParseResult.ignored('Promotional message');
+    }
+
+    if (_mandateStatusRegex.hasMatch(normalized)) {
+      return SmsParseResult.ignored('UPI mandate status notice');
     }
 
     if (!_bankContextRegex.hasMatch(normalized)) {

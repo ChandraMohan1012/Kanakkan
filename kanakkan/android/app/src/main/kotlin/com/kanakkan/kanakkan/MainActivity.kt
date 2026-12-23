@@ -68,7 +68,6 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         super.onCreate(savedInstanceState)
         ContextCompat.registerReceiver(
             this, screenReceiver, android.content.IntentFilter(Intent.ACTION_SCREEN_OFF),

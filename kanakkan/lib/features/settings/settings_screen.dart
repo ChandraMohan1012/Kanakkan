@@ -17,7 +17,10 @@ import '../../core/constants/bank_catalog.dart';
 import '../../core/utils/currency_utils.dart';
 import '../../data/local/app_database.dart';
 import '../../data/local/daos/ledger_dao.dart';
-import '../../email/gmail_sync_service.dart' show GmailSyncService;
+import '../../email/gmail_auth_service.dart'
+    show GmailSignInCancelledException;
+import '../../email/gmail_sync_service.dart'
+    show GmailAuthException, GmailSyncService;
 import '../../providers/ledger_providers.dart';
 import '../../providers/optimistic.dart';
 import '../../providers/theme_provider.dart';
@@ -371,12 +374,16 @@ class SettingsScreen extends ConsumerWidget {
                         color: Theme.of(ctx).colorScheme.onPrimaryContainer,
                       ),
                     ),
-                    title: Text(a.name),
-                    subtitle: Text(
-                      a.isCash
-                          ? 'Cash Wallet'
-                          : 'A/c ${a.last4 != null ? '••${a.last4}' : 'Bank'}',
+                    title: Text(
+                      a.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
+                    subtitle: a.isCash
+                        ? null
+                        : Text(
+                            'A/c ${a.last4 != null ? '••${a.last4}' : 'Bank'}',
+                          ),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -387,41 +394,38 @@ class SettingsScreen extends ConsumerWidget {
                           ),
                           style: const TextStyle(fontWeight: FontWeight.w700),
                         ),
-                        if (!a.isCash)
-                          IconButton(
-                            icon: const AppIcon(
-                              HugeIcons.strokeRoundedHelpCircle,
-                              size: 18,
+                        PopupMenuButton<String>(
+                          tooltip: 'Account actions',
+                          onSelected: (action) {
+                            if (action == 'guide') {
+                              showBankSetupGuideSheet(
+                                ctx,
+                                BankCatalog.findByName(a.name) ??
+                                    BankCatalog.other,
+                              );
+                            } else if (action == 'edit') {
+                              _editAccountBalanceDialog(ctx, sheetRef, a);
+                            } else if (action == 'delete') {
+                              _confirmDeleteAccount(ctx, sheetRef, a.id, a.name);
+                            }
+                          },
+                          itemBuilder: (_) => [
+                            if (!a.isCash)
+                              const PopupMenuItem(
+                                value: 'guide',
+                                child: Text('Bank setup guide'),
+                              ),
+                            const PopupMenuItem(
+                              value: 'edit',
+                              child: Text('Configure account'),
                             ),
-                            tooltip: 'Bank setup guide',
-                            onPressed: () => showBankSetupGuideSheet(
-                              ctx,
-                              BankCatalog.findByName(a.name) ??
-                                  BankCatalog.other,
-                            ),
-                          ),
-                        IconButton(
-                          icon: const AppIcon(
-                            HugeIcons.strokeRoundedPencilEdit01,
-                            size: 18,
-                          ),
-                          tooltip: 'Configure account',
-                          onPressed: () =>
-                              _editAccountBalanceDialog(ctx, sheetRef, a),
+                            if (accounts.length > 1)
+                              const PopupMenuItem(
+                                value: 'delete',
+                                child: Text('Remove account'),
+                              ),
+                          ],
                         ),
-                        if (accounts.length > 1)
-                          IconButton(
-                            icon: const AppIcon(
-                              HugeIcons.strokeRoundedDelete02,
-                              size: 20,
-                            ),
-                            onPressed: () => _confirmDeleteAccount(
-                              ctx,
-                              sheetRef,
-                              a.id,
-                              a.name,
-                            ),
-                          ),
                       ],
                     ),
                   ),
@@ -1068,9 +1072,15 @@ class SettingsScreen extends ConsumerWidget {
                         ),
                       );
                     }
-                  } catch (e) {
+                  } on GmailSignInCancelledException {
                     messenger.showSnackBar(
-                      SnackBar(content: Text('Gmail sign-in failed: $e')),
+                      const SnackBar(content: Text('Sign-in cancelled')),
+                    );
+                  } catch (_) {
+                    messenger.showSnackBar(
+                      const SnackBar(
+                        content: Text('Unable to connect Gmail. Please try again.'),
+                      ),
                     );
                   }
                 },
@@ -1229,7 +1239,7 @@ class SettingsScreen extends ConsumerWidget {
                             kanakkanUserId: kanakkanUserId,
                             gmailEmail: gmail.email,
                             minTrackingAt: settings?.trackingStartAt,
-                            promptIfNecessary: true,
+                            promptIfNecessary: false,
                             dryRun: !gmailAutoImport,
                           );
                       final modeLabel = gmailAutoImport
@@ -1241,8 +1251,18 @@ class SettingsScreen extends ConsumerWidget {
                           : 'Incomplete (${summary.failedCount} failed)';
                       emailResult =
                           '$modeLabel • $statusNote • Fetched ${summary.fetchedCount} • Imported ${summary.importedCount} • Deduped ${summary.deduplicatedCount} • Review ${summary.reviewCount} • Ignored ${summary.ignoredCount}';
-                    } catch (e) {
-                      emailResult = 'Sync error: $e';
+                    } on GmailAuthException {
+                      if (context.mounted) {
+                        ref
+                            .read(gmailReconnectProvider.notifier)
+                            .mark(gmail.email);
+                      }
+                      emailResult =
+                          'Session expired — tap Reconnect Gmail to sign in again';
+                    } on GmailSignInCancelledException {
+                      emailResult = 'Sign-in cancelled';
+                    } catch (_) {
+                      emailResult = 'Unable to verify Gmail capture right now';
                     }
                   }
                   if (!context.mounted) return;

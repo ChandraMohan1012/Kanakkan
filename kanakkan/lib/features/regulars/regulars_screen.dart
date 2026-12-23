@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/utils/currency_utils.dart';
+import '../../core/utils/transaction_semantics.dart';
 import '../../data/local/app_database.dart' show Transaction;
 import '../../providers/ledger_providers.dart';
 import '../../providers/optimistic.dart';
@@ -240,7 +241,11 @@ class RegularsScreen extends ConsumerWidget {
   ) {
     final groups = <String, List<Transaction>>{};
     for (final t in txns) {
-      if (t.isDeleted || (t.note ?? '').startsWith('own-transfer:')) continue;
+      if (t.isDeleted ||
+          (t.note ?? '').startsWith('own-transfer:') ||
+          isTransactionBalanceAdjustment(t)) {
+        continue;
+      }
       if (!{'credit', 'debit', 'transfer'}.contains(t.type)) continue;
       final raw = _key(t);
       final id = links[raw]?.id;

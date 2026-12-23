@@ -1,7 +1,7 @@
 import 'package:hugeicons/hugeicons.dart';
 import 'package:kanakkan/core/widgets/app_icon.dart';
 
-import '../../data/local/app_database.dart' show Category;
+import 'widgets/category_grid_selector.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -50,6 +50,7 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
   String _friendDirection = 'lent';
   bool _isPreAppLoan = false;
   bool _isSaving = false;
+  final Map<_EntryKind, String> _payeeDrafts = {};
 
   @override
   void initState() {
@@ -307,54 +308,6 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
   }
 
   // Member of _AddTransactionSheetState. Category comes from app_database.dart.
-  Widget needChoices(List<Category> cats) {
-    final n = (cats.length + 1) ~/ 2;
-    return LayoutBuilder(
-      builder: (context, box) {
-        final base = (box.maxWidth - 16) / 3;
-        final width = base < 98 ? 98.0 : base;
-        return SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (final row in [cats.take(n), cats.skip(n)])
-                if (row.isNotEmpty)
-                  Row(
-                    children: [
-                      for (final cat in row)
-                        Padding(
-                          padding: EdgeInsets.only(
-                            right: cat.id == row.last.id ? 0 : 8,
-                          ),
-                          child: SizedBox(
-                            width: width,
-                            child: Tooltip(
-                              message: cat.name,
-                              child: FilterChip(
-                                showCheckmark: false,
-                                labelPadding: EdgeInsets.zero,
-                                label: Text(
-                                  cat.name,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                selected: _selectedCategoryId == cat.id,
-                                onSelected: (on) => setState(() {
-                                  _selectedCategoryId = on ? cat.id : null;
-                                }),
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-            ],
-          ),
-        );
-      },
-    );
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -398,58 +351,63 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                 ],
               ),
               const SizedBox(height: 12),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    for (final (kind, label, icon) in const [
-                      (
-                        _EntryKind.spend,
-                        'Spend',
-                        HugeIcons.strokeRoundedArrowUp02,
-                      ),
-                      (
-                        _EntryKind.income,
-                        'Income',
-                        HugeIcons.strokeRoundedArrowDown02,
-                      ),
-                      (
-                        _EntryKind.transfer,
-                        'Transfer',
-                        HugeIcons.strokeRoundedArrowLeftRight,
-                      ),
-                      (
-                        _EntryKind.salary,
-                        'Salary',
-                        HugeIcons.strokeRoundedMoney01,
-                      ),
-                      (
-                        _EntryKind.friend,
-                        'Friend',
-                        HugeIcons.strokeRoundedHandshake,
-                      ),
-                    ])
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: ChoiceChip(
-                          avatar: AppIcon(icon, size: 16),
-                          label: Text(label, maxLines: 1, softWrap: false),
-                          showCheckmark: false,
-                          selected: _kind == kind,
-                          onSelected: (_) {
-                            setState(() {
-                              _kind = kind;
-                              _selectedCategoryId = null;
-                              if (_kind == _EntryKind.salary &&
-                                  _payeeController.text.trim().isEmpty) {
-                                _payeeController.text = 'Monthly Salary';
-                              }
-                            });
-                          },
-                        ),
-                      ),
-                  ],
-                ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  for (final (kind, label, icon) in const [
+                    (
+                      _EntryKind.spend,
+                      'Spend',
+                      HugeIcons.strokeRoundedArrowUp02,
+                    ),
+                    (
+                      _EntryKind.income,
+                      'Income',
+                      HugeIcons.strokeRoundedArrowDown02,
+                    ),
+                    (
+                      _EntryKind.transfer,
+                      'Transfer',
+                      HugeIcons.strokeRoundedArrowLeftRight,
+                    ),
+                    (
+                      _EntryKind.salary,
+                      'Salary',
+                      HugeIcons.strokeRoundedMoney01,
+                    ),
+                    (
+                      _EntryKind.friend,
+                      'Friend',
+                      HugeIcons.strokeRoundedHandshake,
+                    ),
+                  ])
+                    ChoiceChip(
+                      avatar: AppIcon(icon, size: 16),
+                      label: Text(label, maxLines: 1, softWrap: false),
+                      showCheckmark: false,
+                      selected: _kind == kind,
+                      onSelected: (_) {
+                        if (_kind == kind) return;
+                        setState(() {
+                          final currentText = _payeeController.text;
+                          if (!(_kind == _EntryKind.salary &&
+                              currentText.trim() == 'Monthly Salary')) {
+                            _payeeDrafts[_kind] = currentText;
+                          }
+                          _kind = kind;
+                          _selectedCategoryId = null;
+                          final restored = _payeeDrafts[kind] ?? '';
+                          if (_kind == _EntryKind.salary &&
+                              restored.trim().isEmpty) {
+                            _payeeController.text = 'Monthly Salary';
+                          } else {
+                            _payeeController.text = restored;
+                          }
+                        });
+                      },
+                    ),
+                ],
               ),
               const SizedBox(height: 16),
               TextFormField(
@@ -667,7 +625,15 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                 if (filteredCategories.isNotEmpty) ...[
                   const SizedBox(height: 10),
                   if (_selectedBucket == 'need')
-                    needChoices(filteredCategories)
+                    CategoryGridSelector(
+                      categories: filteredCategories,
+                      selectedCategoryId: _selectedCategoryId,
+                      onSelected: (id) {
+                        setState(() {
+                          _selectedCategoryId = id;
+                        });
+                      },
+                    )
                   else
                     Wrap(
                       spacing: 8,

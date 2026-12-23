@@ -13,6 +13,8 @@ class UnreadableSmsScreen extends ConsumerWidget {
     final theme = Theme.of(context);
     final items =
         ref.watch(pendingUnreadableSmsProvider).asData?.value ?? const [];
+    final allTxns =
+        ref.watch(allTransactionsProvider).asData?.value ?? const [];
     final fmt = DateFormat('dd MMM, hh:mm a');
 
     return Scaffold(
@@ -51,6 +53,19 @@ class UnreadableSmsScreen extends ConsumerWidget {
                 final revPayee = parts.length > 2
                     ? parts.sublist(2).join(' | ').trim()
                     : 'Unknown';
+                final alreadyRecorded =
+                    isReview &&
+                    revPaise > 0 &&
+                    allTxns.any(
+                      (t) =>
+                          !t.isDeleted &&
+                          t.type == revType &&
+                          t.amountPaise == revPaise &&
+                          t.timestamp
+                                  .difference(sms.receivedAt)
+                                  .abs() <=
+                              const Duration(minutes: 5),
+                    );
                 return Card(
                   margin: const EdgeInsets.only(bottom: 12),
                   child: Padding(
@@ -78,9 +93,37 @@ class UnreadableSmsScreen extends ConsumerWidget {
                         const SizedBox(height: 8),
                         Text(sms.body),
                         const SizedBox(height: 12),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [
+                        if (alreadyRecorded)
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                'Already recorded in ledger',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.green.shade700,
+                                ),
+                              ),
+                              FilledButton.tonal(
+                                onPressed: () => ref
+                                    .read(ledgerDaoProvider)
+                                    .resolveCapture(
+                                      id: sms.id,
+                                      keep: false,
+                                      accountId: '',
+                                      type: revType,
+                                      amountPaise: revPaise,
+                                      payee: revPayee,
+                                    ),
+                                child: const Text('Resolve'),
+                              ),
+                            ],
+                          )
+                        else
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
                             TextButton(
                               onPressed: () {
                                 final dao = ref.read(ledgerDaoProvider);
@@ -168,8 +211,8 @@ class UnreadableSmsScreen extends ConsumerWidget {
                               },
                               child: Text(isReview ? 'Keep' : 'Log Manually'),
                             ),
-                          ],
-                        ),
+                            ],
+                          ),
                       ],
                     ),
                   ),

@@ -1376,8 +1376,7 @@ class LedgerDao {
       if (!_page.unreadable.add((sender, body, _second(receivedAt)))) return;
     } else {
       final duplicate = await (db.select(db.unreadableSms)
-          ..where((r) => r.sender.equals(sender) &
-              r.receivedAt.equals(receivedAt) & r.body.equals(body))
+          ..where((r) => r.sender.equals(sender) & r.body.equals(body))
           ..limit(1))
         .getSingleOrNull();
       if (duplicate != null) return;
@@ -1560,13 +1559,28 @@ class LedgerDao {
     required DateTime timestamp,
     required String payee,
   }) async {
+    final expectedBody = '$type | $amountPaise paise | $payee';
+    final windowStart = timestamp.subtract(const Duration(minutes: 5));
+    final windowEnd = timestamp.add(const Duration(minutes: 5));
+    final existing = await (db.select(db.unreadableSms)
+          ..where(
+            (r) =>
+                r.sender.like('REVIEW-%') &
+                r.body.equals(expectedBody) &
+                r.receivedAt.isBiggerOrEqualValue(windowStart) &
+                r.receivedAt.isSmallerOrEqualValue(windowEnd),
+          )
+          ..limit(1))
+        .getSingleOrNull();
+    if (existing != null) return;
+
     await db
         .into(db.unreadableSms)
         .insert(
           UnreadableSmsCompanion.insert(
             id: 'review-$hash',
             sender: 'REVIEW-$source',
-            body: '$type | $amountPaise paise | $payee',
+            body: expectedBody,
             receivedAt: timestamp,
           ),
           mode: InsertMode.insertOrIgnore,

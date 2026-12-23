@@ -3,6 +3,7 @@ import 'package:hugeicons/hugeicons.dart';
 
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -36,6 +37,7 @@ class _AppShellState extends ConsumerState<AppShell>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _applySystemUiPolicy();
     FeatureUsageTracker.instance.record('home');
     _initSmsBridge();
     _triggerAutoGmailSync();
@@ -53,9 +55,17 @@ class _AppShellState extends ConsumerState<AppShell>
     super.dispose();
   }
 
+  void _applySystemUiPolicy() {
+    SystemChrome.setEnabledSystemUIMode(
+      SystemUiMode.immersiveSticky,
+      overlays: const [SystemUiOverlay.top],
+    );
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      _applySystemUiPolicy();
       ref.invalidate(cycleSummaryProvider);
       _initSmsBridge();
       _triggerAutoGmailSync();
@@ -175,7 +185,9 @@ class _AppShellState extends ConsumerState<AppShell>
     return Scaffold(
       body: pages(),
       floatingActionButtonLocation: FloatingActionButtonLocation.startFloat,
-      floatingActionButton: _currentIndex == 1 ? _addButton() : null,
+      floatingActionButton: (_currentIndex == 0 || _currentIndex == 1)
+          ? _addButton()
+          : null,
       bottomNavigationBar: bottomTabs(context),
     );
   }
@@ -222,7 +234,6 @@ class _AppShellState extends ConsumerState<AppShell>
           key: _homeKey,
           onGenerateRoute: (_) => MaterialPageRoute<void>(
             builder: (_) => HomeScreen(
-              addAction: _addButton(),
               onOpenSpends: () => _openTab(1),
             ),
           ),

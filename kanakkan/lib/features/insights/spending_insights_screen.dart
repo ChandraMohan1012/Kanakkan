@@ -5,6 +5,7 @@ import 'package:kanakkan/core/widgets/app_icon.dart';
 
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
@@ -125,25 +126,31 @@ class _InsightsState extends ConsumerState<SpendingInsightsScreen> {
           ),
       ],
     );
+    final overlayStyle = theme.brightness == Brightness.dark
+        ? SystemUiOverlayStyle.light
+        : SystemUiOverlayStyle.dark;
     if (w == null || data.isLoading || data.hasError) {
-      return SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(18),
-          children: [
-            filters,
-            if (data.isLoading || history?.isLoading == true)
-              const LinearProgressIndicator()
-            else if (data.hasError || history?.hasError == true)
-              TextButton(
-                onPressed: () {
-                  ref.invalidate(_cycles);
-                  ref.invalidate(allTransactionsProvider);
-                },
-                child: const Text('Retry'),
-              )
-            else
-              const Text('No salary cycles yet'),
-          ],
+      return AnnotatedRegion<SystemUiOverlayStyle>(
+        value: overlayStyle,
+        child: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.all(18),
+            children: [
+              filters,
+              if (data.isLoading || history?.isLoading == true)
+                const LinearProgressIndicator()
+              else if (data.hasError || history?.hasError == true)
+                TextButton(
+                  onPressed: () {
+                    ref.invalidate(_cycles);
+                    ref.invalidate(allTransactionsProvider);
+                  },
+                  child: const Text('Retry'),
+                )
+              else
+                const Text('No salary cycles yet'),
+            ],
+          ),
         ),
       );
     }
@@ -174,8 +181,10 @@ class _InsightsState extends ConsumerState<SpendingInsightsScreen> {
       ),
     );
     final chart = _Graph(window: selected);
-    return SafeArea(
-      child: ListView(
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: overlayStyle,
+      child: SafeArea(
+        child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
         children: [
           filters,
@@ -309,11 +318,13 @@ class _InsightsState extends ConsumerState<SpendingInsightsScreen> {
                 onTap: () => _details(
                   context,
                   selected,
+                  categories[entry.key]?.name ?? 'Uncategorized',
                   (t) => isExpense(t) && t.categoryId == entry.key,
                 ),
               ),
           ]),
         ],
+      ),
       ),
     );
   }
@@ -322,10 +333,12 @@ class _InsightsState extends ConsumerState<SpendingInsightsScreen> {
 void _details(
   BuildContext context,
   Window w,
+  String title,
   bool Function(Transaction) matches,
 ) {
   showModalBottomSheet<void>(
     context: context,
+    useRootNavigator: true,
     showDragHandle: true,
     isScrollControlled: true,
     useSafeArea: true,
@@ -339,6 +352,13 @@ void _details(
           ).where(matches).toList();
           return Column(
             children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+                child: Text(
+                  title,
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ),
               Text(label(w)),
               if (rows.isEmpty) const Text('No matching transactions'),
               Expanded(
@@ -437,6 +457,7 @@ class _Graph extends ConsumerWidget {
                                 () => _details(
                                   context,
                                   w,
+                                  'Income',
                                   (t) => t.type == 'credit',
                                 ),
                               ),
@@ -446,7 +467,12 @@ class _Graph extends ConsumerWidget {
                                 peak,
                                 c.secondary,
                                 'Expenses ${money(values[i].expenses)} ${label(w)}',
-                                () => _details(context, w, isExpense),
+                                () => _details(
+                                  context,
+                                  w,
+                                  'Expenses',
+                                  isExpense,
+                                ),
                               ),
                             ],
                           ),

@@ -95,10 +95,19 @@ class _SpendsScreenState extends ConsumerState<SpendsScreen> {
               controller: _searchController,
               decoration: InputDecoration(
                 hintText: 'Search payee...',
-                prefixIcon: const AppIcon(HugeIcons.strokeRoundedSearch01),
+                prefixIcon: const SizedBox(
+                  width: 44,
+                  height: 44,
+                  child: Center(
+                    child: AppIcon(HugeIcons.strokeRoundedSearch01, size: 20),
+                  ),
+                ),
                 suffixIcon: _query.isNotEmpty
                     ? IconButton(
-                        icon: const AppIcon(HugeIcons.strokeRoundedCancel01),
+                        icon: const AppIcon(
+                          HugeIcons.strokeRoundedCancel01,
+                          size: 20,
+                        ),
                         onPressed: () {
                           _searchController.clear();
                           setState(() => _query = '');
@@ -109,30 +118,30 @@ class _SpendsScreenState extends ConsumerState<SpendsScreen> {
               onChanged: (v) => setState(() => _query = v.trim()),
             ),
           ),
-          SizedBox(
-            height: 44,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              children: [
-                for (final (key, label) in const [
-                  ('all', 'All'),
-                  ('need', 'Need'),
-                  ('want', 'Want'),
-                  ('saving', 'Saving'),
-                  ('untagged', 'Untagged'),
-                  ('income', 'Income'),
-                  ('transfers', 'Transfers'),
-                ])
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  for (final (key, label) in const [
+                    ('all', 'All'),
+                    ('need', 'Need'),
+                    ('want', 'Want'),
+                    ('saving', 'Saving'),
+                    ('untagged', 'Untagged'),
+                    ('income', 'Income'),
+                    ('transfers', 'Transfers'),
+                  ])
+                    ChoiceChip(
                       label: Text(label),
                       selected: _filter == key,
                       onSelected: (_) => setState(() => _filter = key),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
           Padding(
@@ -141,7 +150,7 @@ class _SpendsScreenState extends ConsumerState<SpendsScreen> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(
-                  '${filtered.length} entr${filtered.length == 1 ? 'y' : 'ies'}',
+                  '${_filter == 'all' ? '' : '${_filter[0].toUpperCase()}${_filter.substring(1)} • '}${filtered.length} entr${filtered.length == 1 ? 'y' : 'ies'}',
                   style: theme.textTheme.labelMedium?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
