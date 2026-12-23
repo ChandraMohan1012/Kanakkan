@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart' show SystemNavigator;
 import 'package:material_ui/material_ui.dart';
 import 'package:local_auth/local_auth.dart';
 
@@ -18,7 +19,7 @@ class DeviceLock extends StatefulWidget {
 
 class _DeviceLockState extends State<DeviceLock> with WidgetsBindingObserver {
   bool _locked = true, _busy = false, _started = false;
-  String? _message;
+  bool _awayWhileLocked = false;
   DateTime? _backgroundedAt;
 
   @override
@@ -38,7 +39,15 @@ class _DeviceLockState extends State<DeviceLock> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (_locked) return;
+    if (_locked) {
+      if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused) {
+        _awayWhileLocked = true;
+      } else if (state == AppLifecycleState.resumed && _awayWhileLocked) {
+        _awayWhileLocked = false;
+        if (!_busy) _unlock();
+      }
+      return;
+    }
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
@@ -60,10 +69,7 @@ class _DeviceLockState extends State<DeviceLock> with WidgetsBindingObserver {
 
   Future<void> _unlock() async {
     if (_busy) return;
-    setState(() {
-      _busy = true;
-      _message = null;
-    });
+    _busy = true;
     try {
       final ok =
           await (widget.authenticate?.call() ??
@@ -79,13 +85,17 @@ class _DeviceLockState extends State<DeviceLock> with WidgetsBindingObserver {
       if (ok && inForeground) {
         _started = true;
         _locked = false;
-      } else {
-        _message = 'Unlock cancelled. Try again.';
       }
     } catch (_) {
-      _message = 'Set up a screen lock in device settings, then try again.';
+      // Authentication errors must never expose the ledger.
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() => _busy = false);
+        if (_locked && widget.authenticate == null &&
+            Theme.of(context).platform == TargetPlatform.android) {
+          await SystemNavigator.pop();
+        }
+      }
     }
   }
 
@@ -101,37 +111,7 @@ class _DeviceLockState extends State<DeviceLock> with WidgetsBindingObserver {
             child: widget.child,
           ),
         ),
-      if (_backgroundedAt != null) const Material(),
-      if (_locked)
-        Material(
-          child: Center(
-            child: Padding(
-              padding: const EdgeInsets.all(28),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.lock_outline, size: 48),
-                  const SizedBox(height: 16),
-                  Text(
-                    'Kanakkan is locked',
-                    style: Theme.of(context).textTheme.headlineSmall,
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    _message ??
-                        'Use biometrics or your device PIN or passcode.',
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 24),
-                  FilledButton(
-                    onPressed: _busy ? null : _unlock,
-                    child: Text(_busy ? 'Unlocking…' : 'Unlock'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
+      if (_locked || _backgroundedAt != null) const Material(),
     ],
   );
 }

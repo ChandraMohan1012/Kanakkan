@@ -17,7 +17,6 @@ import 'data/remote/supabase_sync_service.dart';
 import 'data/remote/sync_http_client.dart';
 import 'features/onboarding/onboarding_screen.dart';
 import 'features/shell/app_shell.dart';
-import 'features/splash/kanakkan_splash_screen.dart';
 import 'providers/ledger_providers.dart';
 import 'providers/theme_provider.dart';
 
@@ -63,6 +62,10 @@ class KanakkanApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // Warm local streams while the native prompt protects the navigator.
+    ref.watch(userSettingsProvider.future);
+    ref.watch(accountsProvider.future);
+    ref.watch(allTransactionsProvider.future);
     final themeMode = ref.watch(themeModeProvider);
 
     return MaterialApp(
@@ -88,7 +91,6 @@ class AppGate extends ConsumerStatefulWidget {
 
 class _AppGateState extends ConsumerState<AppGate> {
   StreamSubscription<AuthState>? _authSub;
-  bool _showSplash = true;
 
   @override
   void initState() {
@@ -118,16 +120,6 @@ class _AppGateState extends ConsumerState<AppGate> {
 
   @override
   Widget build(BuildContext context) {
-    if (_showSplash) {
-      return KanakkanSplashScreen(
-        onAnimationComplete: () {
-          if (mounted) {
-            setState(() => _showSplash = false);
-          }
-        },
-      );
-    }
-
     final settingsAsync = ref.watch(userSettingsProvider);
 
     return settingsAsync.when(

@@ -25,7 +25,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Private ledger'), findsNothing);
     granted = true;
-    await tester.tap(find.text('Unlock'));
+    expect(find.text('Unlock'), findsNothing);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
     expect(find.text('Private ledger'), findsOneWidget);
     final change = tester.binding.handleAppLifecycleStateChanged;
@@ -51,7 +53,7 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
     expect(find.text('Private ledger'), findsNothing);
-    expect(find.text('Unlock'), findsOneWidget);
+    expect(find.text('Unlock'), findsNothing);
     expect(prompts, 3);
   });
 

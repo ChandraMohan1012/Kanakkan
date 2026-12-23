@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/utils/currency_utils.dart';
 import '../../data/local/app_database.dart';
 import '../../data/remote/feature_usage_tracker.dart';
+import '../../email/gmail_sync_service.dart' show GmailAuthException;
 import '../../providers/ledger_providers.dart';
 import '../../sms/sms_bridge_service.dart';
 import '../home/home_screen.dart';
@@ -69,6 +70,7 @@ class _AppShellState extends ConsumerState<AppShell>
       return;
     }
     _gmailSyncInFlight = true;
+    String? email;
     try {
       final authClient = ref.read(gmailAuthClientProvider);
       if (!authClient.isConfigured) return;
@@ -76,6 +78,7 @@ class _AppShellState extends ConsumerState<AppShell>
       if (account == null || !mounted) return;
       final kanakkanUserId =
           ref.read(supabaseSyncProvider).currentUser?.id ?? 'local_user';
+      email = account.email;
       final syncService = ref.read(gmailSyncServiceProvider);
       final allowed = await syncService.isAutoImportEnabled(
         kanakkanUserId: kanakkanUserId,
@@ -91,6 +94,9 @@ class _AppShellState extends ConsumerState<AppShell>
         minTrackingAt: settings?.trackingStartAt,
       );
       _lastGmailSyncAt = DateTime.now();
+      if (mounted) ref.read(gmailReconnectProvider.notifier).mark(null);
+    } on GmailAuthException {
+      if (mounted) ref.read(gmailReconnectProvider.notifier).mark(email);
     } catch (_) {
       // Silent background email sync: never disrupt Home UI.
     } finally {

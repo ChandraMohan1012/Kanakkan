@@ -566,6 +566,66 @@ class LedgerDao {
     });
   }
 
+  Future<void> editOwnMove(
+    Transaction debit, Transaction credit, {
+    required String from,
+    required String to,
+    required int amount,
+    required DateTime at,
+    required String memo,
+  }) async {
+    if (from == to || amount <= 0 || !isOwnMove(debit) ||
+        !isOwnMove(credit) || debit.type != 'debit' || credit.type != 'credit' ||
+        debit.amountPaise != credit.amountPaise || debit.accountId == credit.accountId) {
+      throw ArgumentError('Invalid transfer');
+    }
+    String key(Transaction t) => t.note!.split('\n').first.split(' | ').first;
+    final link = key(debit);
+    if (link != key(credit)) throw StateError('Transfer mismatch');
+    final detail = memo.replaceAll(RegExp(r'[\r\n]+'), ' ').trim();
+    final label = detail.isEmpty ? link : '$link | $detail';
+    await db.transaction(() async {
+      final pair = (await (db.select(db.transactions)..where((t) =>
+          t.note.like('$link%') & t.payee.equals('Own transfer') &
+          t.isDeleted.equals(false))).get()).where((t) => key(t) == link).toList();
+      if (pair.length != 2 || !pair.contains(debit) || !pair.contains(credit)) {
+        throw StateError('Transfer changed. Reopen it and try again.');
+      }
+      final ids = {from, to, debit.accountId, credit.accountId};
+      final accounts = await (db.select(db.accounts)..where((a) =>
+          a.id.isIn(ids) & a.isActive.equals(true) & a.isDeleted.equals(false))).get();
+      if (accounts.length != ids.length) throw StateError('Account unavailable');
+      final now = DateTime.now();
+      final changes = {for (final id in ids) id: 0};
+      for (final leg in pair) {
+        final id = leg.type == 'debit' ? from : to;
+        final time = at == debit.timestamp ? leg.timestamp : at;
+        final split = leg.note!.indexOf('\n');
+        final suffix = split < 0 ? '' : leg.note!.substring(split);
+        if (!await _covered(leg.accountId, leg.timestamp)) {
+          changes[leg.accountId] = changes[leg.accountId]! - _transactionBalanceDelta(leg);
+        }
+        if (!await _covered(id, time)) {
+          changes[id] = changes[id]! + (leg.type == 'debit' ? -amount : amount);
+        }
+        await (db.update(db.transactions)..where((t) => t.id.equals(leg.id)))
+            .write(TransactionsCompanion(
+              accountId: Value(id), timestamp: Value(time), amountPaise: Value(amount),
+              note: Value('$label$suffix'), updatedAt: Value(now), isSynced: const Value(false),
+            ));
+      }
+      for (final account in accounts) {
+        final delta = changes[account.id]!;
+        if (delta == 0) continue;
+        await (db.update(db.accounts)..where((a) => a.id.equals(account.id)))
+            .write(AccountsCompanion(
+              balancePaise: Value(account.balancePaise + delta),
+              updatedAt: Value(now), isSynced: const Value(false),
+            ));
+      }
+    });
+  }
+
   Future<void> undoOwnMove(String link) async {
     if (!link.startsWith('own-transfer:')) throw ArgumentError('Invalid link');
     await db.transaction(() async {

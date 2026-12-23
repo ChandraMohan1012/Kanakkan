@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
@@ -135,27 +138,34 @@ class GoogleSignInGmailAuthClient implements GmailAuthClient {
       return null;
     }
     await _ensureInitialized();
-    if (_account == null) {
-      final attempt = GoogleSignIn.instance.attemptLightweightAuthentication();
-      if (attempt != null) {
-        try {
-          final restored = await attempt;
-          final expected = await _safeReadEmail();
-          if (restored != null &&
-              expected != null &&
-              restored.email.trim().toLowerCase() == expected) {
-            _account = restored;
-          }
-        } catch (_) {}
+    final expected = _account?.email.trim().toLowerCase() ?? await _safeReadEmail();
+    if (expected == null) return null;
+    if (_account == null && !promptIfNecessary) {
+      // Never invoke the native account chooser on launch or resume.
+      final headers = await GoogleSignIn.instance.authorizationClient
+          .authorizationHeaders(const [gmailReadonlyScope], promptIfNecessary: false);
+      if (headers == null) return null;
+      // An unbound grant may belong to another Google account on this device.
+      final response = await http.get(
+        Uri.https('gmail.googleapis.com', '/gmail/v1/users/me/profile', {'fields': 'emailAddress'}),
+        headers: headers,
+      ).timeout(const Duration(seconds: 12));
+      if (response.statusCode == 401 || response.statusCode == 403) return null;
+      if (response.statusCode != 200) throw StateError('Gmail temporarily unavailable');
+      final profile = jsonDecode(response.body) as Map<String, dynamic>;
+      final email = profile['emailAddress'] as String?;
+      if (email?.trim().toLowerCase() != expected || await _safeReadEmail() != expected) {
+        return null;
       }
+      return headers;
     }
-    if (_account == null && promptIfNecessary) {
-      _account = await GoogleSignIn.instance.authenticate(
+    if (_account == null) {
+      final selected = await GoogleSignIn.instance.authenticate(
         scopeHint: const [gmailReadonlyScope],
       );
+      if (selected.email.trim().toLowerCase() != expected) return null;
+      _account = selected;
     }
-    if (_account == null) return null;
-
     return _account!.authorizationClient.authorizationHeaders(
       const [gmailReadonlyScope],
       promptIfNecessary: promptIfNecessary,

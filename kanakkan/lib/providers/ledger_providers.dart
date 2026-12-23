@@ -148,3 +148,11 @@ final frequentHabitsProvider = Provider<List<HabitSpendSummary>>((ref) {
       ref.watch(allTransactionsProvider).asData?.value ?? const [];
   return CycleAnalytics.computeFrequentHabits(transactions);
 });
+
+class GmailReconnect extends Notifier<String?> {
+  @override
+  String? build() => null;
+  void mark(String? email) => state = email;
+}
+
+final gmailReconnectProvider = NotifierProvider<GmailReconnect, String?>(GmailReconnect.new);

@@ -19,13 +19,17 @@ class TagTransactionSheet extends ConsumerStatefulWidget {
       return showModalBottomSheet<void>(
         context: context,
         useSafeArea: true,
+        isScrollControlled: true,
         builder: (ctx) => Consumer(builder: (context, ref, _) {
           final accounts = ref.watch(accountsProvider).asData?.value ?? const [];
           final rows = ref.watch(allTransactionsProvider).asData?.value ?? const [];
           final link = transaction.note!.split(' | ').first.split('\n').first;
           final legs = rows.where((t) => !t.isDeleted &&
-              isOwnMove(t) && t.note!.startsWith(link)).toList()
+              isOwnMove(t) && t.note!.split('\n').first.split(' | ').first == link).toList()
             ..sort((a, b) => b.type.compareTo(a.type));
+          if (legs.length == 2 && legs.first.type == 'debit' && legs.last.type == 'credit') {
+            return _TransferEditor(debit: legs.first, credit: legs.last, accounts: accounts);
+          }
           return SafeArea(child: Padding(
             padding: const EdgeInsets.all(20),
             child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -494,22 +498,7 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        widget.transaction.payee,
-                        style: theme.textTheme.titleLarge?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      Text(
-                        CurrencyUtils.formatPaise(
-                          widget.transaction.amountPaise,
-                          showDecimals: true,
-                        ),
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          color: theme.colorScheme.primary,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
+                      Text('Edit Transaction', style: theme.textTheme.titleLarge),
                       if (vpa != null && vpa.isNotEmpty)
                         Text(
                           'UPI ID: $vpa',
@@ -690,4 +679,119 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
       ),
     );
   }
+}
+
+class _TransferEditor extends ConsumerStatefulWidget {
+  const _TransferEditor({required this.debit, required this.credit, required this.accounts});
+  final Transaction debit, credit;
+  final List<Account> accounts;
+
+  @override
+  ConsumerState<_TransferEditor> createState() => _TransferEditorState();
+}
+
+class _TransferEditorState extends ConsumerState<_TransferEditor> {
+  late final Transaction debit = widget.debit;
+  late final Transaction credit = widget.credit;
+  late String from = debit.accountId;
+  late String to = credit.accountId;
+  late DateTime at = debit.timestamp;
+  late String amount = (debit.amountPaise / 100).toStringAsFixed(2);
+  late String memo = debit.note!.split('\n').first.split(' | ').skip(1).join(' | ');
+  bool busy = false;
+  String? error;
+
+  Future<void> _save({bool remove = false}) async {
+    if (busy) return;
+    final raw = amount.trim();
+    final parts = raw.split('.');
+    final value = RegExp(r'^\d+(?:\.\d{1,2})?$').hasMatch(raw)
+        ? int.tryParse(parts.first + (parts.length == 1 ? '00' : parts.last.padRight(2, '0')))
+        : null;
+    if (!remove && (from == to || value == null || value <= 0)) {
+      setState(() => error = 'Choose different accounts and enter a positive amount.');
+      return;
+    }
+    if (remove) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Delete transfer?'),
+          content: const Text('Both linked entries will be deleted and balances recalculated.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete')),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+    }
+    setState(() { busy = true; error = null; });
+    try {
+      final dao = ref.read(ledgerDaoProvider);
+      if (remove) {
+        await dao.undoOwnMove(debit.note!);
+      } else {
+        await dao.editOwnMove(debit, credit, from: from, to: to,
+            amount: value!, at: at, memo: memo);
+      }
+      if (mounted) Navigator.pop(context);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          busy = false;
+          error = 'Transfer unchanged. Check both accounts and reopen the transfer.';
+        });
+      }
+    }
+  }
+
+  Future<void> _pick() async {
+    final date = await showDatePicker(context: context, initialDate: at,
+        firstDate: DateTime(1900), lastDate: DateTime(2200));
+    if (!mounted || date == null) return;
+    final time = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(at));
+    if (!mounted || time == null) return;
+    setState(() => at = DateTime(date.year, date.month, date.day, time.hour, time.minute));
+  }
+
+  Widget _account(String label, String id, ValueChanged<String> update) {
+    return DropdownButton<String>(
+      isExpanded: true,
+      hint: Text('$label · Account unavailable'),
+      value: widget.accounts.any((a) => a.id == id) ? id : null,
+      items: [
+        for (final a in widget.accounts)
+          DropdownMenuItem(value: a.id, child: Text('$label · ${a.name}')),
+      ],
+      onChanged: (v) { if (v != null) setState(() => update(v)); },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    child: AbsorbPointer(
+      absorbing: busy,
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.viewInsetsOf(context).bottom + 16),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Row(children: [
+            Expanded(child: Text('Edit Transfer', style: Theme.of(context).textTheme.titleLarge)),
+            IconButton(tooltip: 'Delete transfer', icon: const Icon(Icons.delete_outline_rounded),
+                onPressed: () => _save(remove: true)),
+          ]),
+          _account('From', from, (v) => from = v),
+          _account('To', to, (v) => to = v),
+          TextFormField(initialValue: amount, onChanged: (v) => amount = v,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(labelText: 'Amount', prefixText: '₹ ')),
+          TextFormField(initialValue: memo, onChanged: (v) => memo = v,
+              decoration: const InputDecoration(labelText: 'Notes')),
+          ListTile(title: Text(DateFormat('dd MMM yyyy, hh:mm a').format(at)), onTap: _pick),
+          if (error != null) Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          FilledButton(onPressed: () => _save(), child: Text(busy ? 'Saving…' : 'Save Changes')),
+        ]),
+      ),
+    ),
+  );
 }

@@ -945,6 +945,25 @@ class SettingsScreen extends ConsumerWidget {
                         }
                       },
                     ),
+                    if (gmailAccount != null && ref.watch(gmailReconnectProvider) == gmailAccount.email)
+                      ListTile(
+                        title: const Text('Reconnect Gmail'),
+                        subtitle: Text(gmailAccount.email),
+                        onTap: () async {
+                          try {
+                            final headers = await ref.read(gmailAuthClientProvider)
+                                .getAuthorizationHeaders(promptIfNecessary: true);
+                            if (headers == null) throw StateError('Wrong account');
+                            if (context.mounted) ref.read(gmailReconnectProvider.notifier).mark(null);
+                          } catch (_) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('Reconnect with the same Gmail account.')),
+                              );
+                            }
+                          }
+                        },
+                      ),
                     if (gmailAccount != null) ...[
                       const _ThinDivider(),
                       _SettingsRow(
