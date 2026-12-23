@@ -338,85 +338,7 @@ class SmsBridgeService {
     if (age.isNegative || age > const Duration(minutes: 5) ||
         txn.timestamp != sms.timestamp || txn.upiRef == null ||
         txn.last4 == null || txn.balancePaise == null ||
-        !RegExp(r'^(?:[A-Z]{2}-)?CANBNK(?:-S)?ParsedSmsTransaction txn, DateTime at) => DedupeEngine.computeHash(
-    type: txn.type, amountPaise: txn.amountPaise, last4: txn.last4 ?? '0000',
-    timestamp: at, payee: txn.payee, upiRef: txn.upiRef,
-  );
-
-  Future<bool> _saveSms(LedgerDao dao, RawSmsMessage sms, SmsParseResult result,
-      DateTime? minTimestamp) async {
-    if (result.status == SmsParseStatus.ignored) {
-      return false;
-    }
-
-    if (result.status == SmsParseStatus.unreadable ||
-        result.transaction == null) {
-      await dao.saveUnreadableSms(
-        sender: sms.sender,
-        body: sms.body,
-        receivedAt: sms.timestamp,
-      );
-      return false;
-    }
-
-    final txn = result.transaction!;
-    if (!txn.hasBankTime && !allowReceiptTime(sms, txn, DateTime.now())) {
-      await dao.saveUnreadableSms(
-        sender: sms.sender,
-        body: sms.body,
-        receivedAt: sms.timestamp,
-      );
-      return false;
-    }
-    if (minTimestamp != null && txn.timestamp.isBefore(minTimestamp)) return false;
-    final hash = _hash(txn, txn.timestamp);
-    return dao.recordSmsTransaction(
-      bankName: txn.bankName,
-      type: txn.type,
-      amountPaise: txn.amountPaise,
-      payee: txn.payee,
-      timestamp: txn.timestamp,
-      receivedAt: sms.timestamp,
-      legacyHash: _hash(txn, sms.timestamp),
-      rawSms: sms.body,
-      dedupeHash: hash,
-      last4: txn.last4,
-      upiVpa: txn.upiVpa,
-      reportedBalancePaise: txn.hasBankTime ? txn.balancePaise : null,
-      isAtmWithdrawal: txn.isAtmWithdrawal,
-    );
-  }
-
-  /// Parses and persists a GPay/PhonePe/Paytm notification when no bank SMS arrived.
-  Future<bool> processIncomingUpiNotification(RawUpiNotification notif) async {
-    final parsed = UpiNotificationParser.parse(
-      packageName: notif.packageName,
-      title: notif.title,
-      text: notif.text,
-      timestamp: notif.timestamp,
-    );
-    if (parsed == null) return false;
-
-    final hash = DedupeEngine.computeHash(
-      type: parsed.type,
-      amountPaise: parsed.amountPaise,
-      last4: 'gpay',
-      timestamp: parsed.timestamp,
-      payee: parsed.payee,
-    );
-
-    return dao.recordUpiNotificationTransaction(
-      appName: parsed.appName,
-      type: parsed.type,
-      amountPaise: parsed.amountPaise,
-      payee: parsed.payee,
-      timestamp: parsed.timestamp,
-      dedupeHash: hash,
-      upiVpa: parsed.upiVpa,
-    );
-  }
-}
-).hasMatch(sms.sender.toUpperCase())) {
+        !RegExp(r'^(?:[A-Z]{2}-)?CANBNK(?:-S)?$').hasMatch(sms.sender.toUpperCase())) {
       return false;
     }
     final body = sms.body.replaceAll(RegExp(r'\s+'), ' ').trim();
@@ -462,7 +384,7 @@ class SmsBridgeService {
     }
 
     final txn = result.transaction!;
-    if (!txn.hasBankTime) {
+    if (!txn.hasBankTime && !allowReceiptTime(sms, txn, DateTime.now())) {
       await dao.saveUnreadableSms(
         sender: sms.sender,
         body: sms.body,
@@ -484,7 +406,7 @@ class SmsBridgeService {
       dedupeHash: hash,
       last4: txn.last4,
       upiVpa: txn.upiVpa,
-      reportedBalancePaise: txn.balancePaise,
+      reportedBalancePaise: txn.hasBankTime ? txn.balancePaise : null,
       isAtmWithdrawal: txn.isAtmWithdrawal,
     );
   }
