@@ -25,6 +25,7 @@ void main() {
       at: time.add(const Duration(hours: 1)), memo: 'Bus cash');
     await edit();
     await expectLater(edit(), throwsStateError);
+    await expectLater(dao.undoOwnMove(debit.note!, expected: rows), throwsStateError);
     final balances = {for (final a in await dao.watchAccounts().first) a.id: a.balancePaise};
     expect(balances, {ids[0]: 10000, ids[1]: 9755, ids[2]: 10245});
     final pair = await dao.watchAllTransactions().first;

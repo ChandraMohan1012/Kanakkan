@@ -146,15 +146,7 @@ class GoogleSignInGmailAuthClient implements GmailAuthClient {
           .authorizationHeaders(const [gmailReadonlyScope], promptIfNecessary: false);
       if (headers == null) return null;
       // An unbound grant may belong to another Google account on this device.
-      final response = await http.get(
-        Uri.https('gmail.googleapis.com', '/gmail/v1/users/me/profile', {'fields': 'emailAddress'}),
-        headers: headers,
-      ).timeout(const Duration(seconds: 12));
-      if (response.statusCode == 401 || response.statusCode == 403) return null;
-      if (response.statusCode != 200) throw StateError('Gmail temporarily unavailable');
-      final profile = jsonDecode(response.body) as Map<String, dynamic>;
-      final email = profile['emailAddress'] as String?;
-      if (email?.trim().toLowerCase() != expected || await _safeReadEmail() != expected) {
+      if (!await matchesGmailProfile(headers, expected) || await _safeReadEmail() != expected) {
         return null;
       }
       return headers;
@@ -171,4 +163,18 @@ class GoogleSignInGmailAuthClient implements GmailAuthClient {
       promptIfNecessary: promptIfNecessary,
     );
   }
+}
+
+/// Check an unbound grant before fetching any mailbox content.
+Future<bool> matchesGmailProfile(Map<String, String> headers, String expected,
+    {http.Client? client}) async {
+  final uri = Uri.https('gmail.googleapis.com', '/gmail/v1/users/me/profile', {'fields': 'emailAddress'});
+  final response = await (client == null
+      ? http.get(uri, headers: headers)
+      : client.get(uri, headers: headers)).timeout(const Duration(seconds: 12));
+  if (response.statusCode == 401 || response.statusCode == 403) return false;
+  if (response.statusCode != 200) throw StateError('Gmail temporarily unavailable');
+  final profile = jsonDecode(response.body) as Map<String, dynamic>;
+  final email = profile['emailAddress'] as String?;
+  return expected.isNotEmpty && email?.trim().toLowerCase() == expected;
 }

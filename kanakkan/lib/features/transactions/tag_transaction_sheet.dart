@@ -730,7 +730,7 @@ class _TransferEditorState extends ConsumerState<_TransferEditor> {
     try {
       final dao = ref.read(ledgerDaoProvider);
       if (remove) {
-        await dao.undoOwnMove(debit.note!);
+        await dao.undoOwnMove(debit.note!, expected: [debit, credit]);
       } else {
         await dao.editOwnMove(debit, credit, from: from, to: to,
             amount: value!, at: at, memo: memo);
@@ -762,7 +762,10 @@ class _TransferEditorState extends ConsumerState<_TransferEditor> {
       value: widget.accounts.any((a) => a.id == id) ? id : null,
       items: [
         for (final a in widget.accounts)
-          DropdownMenuItem(value: a.id, child: Text('$label · ${a.name}')),
+          DropdownMenuItem(value: a.id, child: Text(
+            a.last4 == null ? '$label · ${a.name}' : '$label · ${a.name} (••${a.last4})',
+            overflow: TextOverflow.ellipsis,
+          )),
       ],
       onChanged: (v) { if (v != null) setState(() => update(v)); },
     );

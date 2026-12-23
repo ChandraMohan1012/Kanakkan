@@ -626,7 +626,7 @@ class LedgerDao {
     });
   }
 
-  Future<void> undoOwnMove(String link) async {
+  Future<void> undoOwnMove(String link, {List<Transaction>? expected}) async {
     if (!link.startsWith('own-transfer:')) throw ArgumentError('Invalid link');
     await db.transaction(() async {
       final rows =
@@ -637,6 +637,9 @@ class LedgerDao {
                     t.isDeleted.equals(false),
               ))
               .get();
+      if (expected != null && !expected.every(rows.contains)) {
+        throw StateError('Transfer changed. Reopen it before deleting.');
+      }
       if (rows.isEmpty) return;
       if (rows.length != 2 ||
           rows.first.accountId == rows.last.accountId ||

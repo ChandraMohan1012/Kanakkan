@@ -77,11 +77,28 @@ class _FakeAuth implements GmailAuthClient {
   @override
   Future<Map<String, String>?> getAuthorizationHeaders({
     bool promptIfNecessary = false,
-  }) async =>
-      const {'Authorization': 'Bearer tok'};
+  }) async {
+    expect(promptIfNecessary, isFalse);
+    return const {'Authorization': 'Bearer tok'};
+  }
 }
 
 void main() {
+  test('silent Gmail grant must match the saved mailbox', () async {
+    Future<bool> check(int code, String email) => matchesGmailProfile(
+      const {'Authorization': 'Bearer test'}, 'bank@example.com',
+      client: MockClient((request) async {
+        expect(request.url.path, '/gmail/v1/users/me/profile');
+        expect(request.url.queryParameters['fields'], 'emailAddress');
+        return http.Response(jsonEncode({'emailAddress': email}), code);
+      }),
+    );
+    expect(await check(200, 'BANK@example.com'), isTrue);
+    expect(await check(200, 'other@example.com'), isFalse);
+    expect(await check(401, 'bank@example.com'), isFalse);
+    await expectLater(check(503, ''), throwsStateError);
+  });
+
   test('a list of two messages takes one multipart detail request', () async {
     var requests = 0;
     final client = MockClient((req) async {
