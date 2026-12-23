@@ -116,7 +116,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
         }
         return;
       }
-      await _restore();
+      if (mounted) await _restore();
     } catch (e) {
       if (mounted) {
         setState(() => _authError = SupabaseSyncService.formatAuthError(e));
@@ -152,7 +152,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   }
 
   Future<void> _submitOnboarding() async {
-    if (!(_accountsFormKey.currentState?.validate() ?? false)) return;
+    if (_isSaving || !(_accountsFormKey.currentState?.validate() ?? false))
+      return;
     setState(() => _isSaving = true);
 
     try {
@@ -182,7 +183,11 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             cashBalancePaise: cashPaise,
             banks: bankInputs,
           );
-      await ref.read(supabaseSyncProvider).tryBackgroundSync();
+      if (mounted && !_skipCloud) {
+        final sync = ref.read(supabaseSyncProvider);
+        if (sync.isConfigured && sync.currentUser != null)
+          await sync.tryBackgroundSync();
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)

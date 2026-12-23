@@ -47,6 +47,7 @@ dependencies:
   crypto: ^3.0.8
   supabase_flutter: ^2.18.4
   hugeicons: 4.5.0
+  google_fonts: ^6.2.1
   http: ^1.7.0
   google_sign_in: ^7.2.0
 

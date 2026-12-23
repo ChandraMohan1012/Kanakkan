@@ -93,4 +93,75 @@ void main() {
       DateTime(2027),
     );
   });
+
+  test(
+    'bank and cash transfers preserve total and spending in both directions',
+    () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final dao = LedgerDao(db);
+      await dao.completeOnboarding(
+        userName: 'Test',
+        cashBalancePaise: 500,
+        banks: [
+          BankSetupInput(name: 'Bank', last4: '0123', balancePaise: 604034),
+        ],
+      );
+      final accounts = await dao.watchAccounts().first;
+      final bank = accounts.singleWhere((a) => !a.isCash),
+          cash = accounts.singleWhere((a) => a.isCash);
+      expect(bank.last4, '0123');
+      for (final pair in [(bank, cash), (cash, bank)]) {
+        await dao.moveOwnMoney(pair.$1.id, pair.$2.id, 100);
+        final current = await dao.watchAccounts().first;
+        expect(current.fold<int>(0, (v, a) => v + a.balancePaise), 604534);
+        final t = InsightTotals(await dao.watchAllTransactions().first);
+        expect(t.expenses, 0);
+        expect(t.income, 0);
+        expect(t.rate, isNull);
+      }
+    },
+  );
+  test(
+    'income distribution and midnight cutoffs use paise and local dates',
+    () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final dao = LedgerDao(db);
+      await dao.addAccount(BankSetupInput(name: 'Test', balancePaise: 0));
+      final account = (await dao.watchAccounts().first).first;
+      for (final (type, bucket, n) in [
+        ('credit', 'income', 32000),
+        ('debit', 'need', 14400),
+        ('debit', 'want', 8000),
+        ('debit', null, 1600),
+      ]) {
+        await dao.addTransaction(
+          accountId: account.id,
+          type: type,
+          bucket: bucket,
+          amountPaise: n * 100,
+          payee: bucket ?? 'Other',
+          timestamp: DateTime(2026, 12, 31),
+        );
+      }
+      await dao.addTransaction(
+        accountId: account.id,
+        type: 'debit',
+        amountPaise: 100,
+        payee: 'January',
+        timestamp: DateTime(2027),
+      );
+      final rows = await dao.watchAllTransactions().first;
+      final t = InsightTotals(inWindow(rows, monthAt(DateTime(2026, 12))));
+      expect(
+        [t.income, t.expenses, t.saved, t.rate, t.needs, t.wants, t.untagged],
+        [3200000, 2400000, 800000, 25, 1440000, 800000, 160000],
+      );
+      expect(
+        InsightTotals(inWindow(rows, monthAt(DateTime(2027)))).saved,
+        -100,
+      );
+    },
+  );
 }

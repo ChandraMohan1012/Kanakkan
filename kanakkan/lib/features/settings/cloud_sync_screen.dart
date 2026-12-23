@@ -197,15 +197,14 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Supabase Keys Not Configured',
+                        'Cloud backup unavailable',
                         style: theme.textTheme.titleMedium?.copyWith(
                           fontWeight: FontWeight.w700,
                         ),
                       ),
                       const SizedBox(height: 8),
                       const Text(
-                        'Local SQLite works 100% offline. To enable optional cloud backup, run the SQL in supabase/schema.sql on your Supabase project and launch with:\n\n'
-                        'flutter run --dart-define=SUPABASE_URL=... --dart-define=SUPABASE_ANON_KEY=...',
+                        'You can continue using this ledger offline. Cloud backup is not configured for this installation.',
                       ),
                     ],
                   ),
