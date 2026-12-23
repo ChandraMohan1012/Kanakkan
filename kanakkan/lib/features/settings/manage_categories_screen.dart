@@ -101,6 +101,64 @@ class ManageCategoriesScreen extends ConsumerWidget {
     final spendCats = categories.where((c) => c.bucket != 'income').toList();
     final incomeCats = categories.where((c) => c.bucket == 'income').toList();
 
+    Widget categoryRow(Category cat) => Card(
+      margin: const EdgeInsets.only(bottom: 6),
+      child: ListTile(
+        title: Text(cat.name),
+        subtitle: Text(cat.bucket.toUpperCase()),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IconButton(
+              tooltip: 'Edit',
+              icon: const AppIcon(HugeIcons.strokeRoundedPencilEdit01),
+              onPressed: () => _showAddCategoryDialog(context, ref, cat),
+            ),
+            IconButton(
+              tooltip: 'Delete',
+              icon: const AppIcon(HugeIcons.strokeRoundedDelete02),
+              onPressed: () async {
+                final confirmed = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: Text('Delete ${cat.name}?'),
+                    content: const Text(
+                      'Existing transactions will be kept. Linked payee rules will lose this category.',
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: const Text('Cancel'),
+                      ),
+                      FilledButton(
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: const Text('Delete'),
+                      ),
+                    ],
+                  ),
+                );
+                if (confirmed == true && context.mounted) {
+                  await previewSave(
+                    context,
+                    ref,
+                    'category:${cat.id}',
+                    cat.name,
+                    () => ref
+                        .read(ledgerDaoProvider)
+                        .changeCategory(
+                          cat,
+                          name: cat.name,
+                          bucket: cat.bucket,
+                          remove: true,
+                        ),
+                  );
+                }
+              },
+            ),
+          ],
+        ),
+      ),
+    );
     return Scaffold(
       appBar: AppBar(title: const Text('Manage Categories')),
       body: ListView(
@@ -120,67 +178,7 @@ class ManageCategoriesScreen extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 8),
-          ...spendCats.map(
-            (cat) => Card(
-              margin: const EdgeInsets.only(bottom: 6),
-              child: ListTile(
-                title: Text(cat.name),
-                subtitle: Text(cat.bucket.toUpperCase()),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      tooltip: 'Edit',
-                      icon: const AppIcon(HugeIcons.strokeRoundedPencilEdit01),
-                      onPressed: () =>
-                          _showAddCategoryDialog(context, ref, cat),
-                    ),
-                    IconButton(
-                      tooltip: 'Delete',
-                      icon: const AppIcon(HugeIcons.strokeRoundedDelete02),
-                      onPressed: () async {
-                        final confirmed = await showDialog<bool>(
-                          context: context,
-                          builder: (ctx) => AlertDialog(
-                            title: Text('Delete ${cat.name}?'),
-                            content: const Text(
-                              'Existing transactions will be kept. Linked payee rules will lose this category.',
-                            ),
-                            actions: [
-                              TextButton(
-                                onPressed: () => Navigator.pop(ctx, false),
-                                child: const Text('Cancel'),
-                              ),
-                              FilledButton(
-                                onPressed: () => Navigator.pop(ctx, true),
-                                child: const Text('Delete'),
-                              ),
-                            ],
-                          ),
-                        );
-                        if (confirmed == true && context.mounted) {
-                          await previewSave(
-                            context,
-                            ref,
-                            'category:${cat.id}',
-                            cat.name,
-                            () => ref
-                                .read(ledgerDaoProvider)
-                                .changeCategory(
-                                  cat,
-                                  name: cat.name,
-                                  bucket: cat.bucket,
-                                  remove: true,
-                                ),
-                          );
-                        }
-                      },
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
+          ...spendCats.map(categoryRow),
           const SizedBox(height: 20),
           Text(
             'Income Categories (${incomeCats.length})',
@@ -189,67 +187,7 @@ class ManageCategoriesScreen extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 8),
-          ...incomeCats.map(
-            (cat) => Card(
-              margin: const EdgeInsets.only(bottom: 6),
-              child: ListTile(
-                title: Text(cat.name),
-                subtitle: const Text('INCOME'),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      tooltip: 'Edit',
-                      icon: const AppIcon(HugeIcons.strokeRoundedPencilEdit01),
-                      onPressed: () =>
-                          _showAddCategoryDialog(context, ref, cat),
-                    ),
-                    IconButton(
-                      tooltip: 'Delete',
-                      icon: const AppIcon(HugeIcons.strokeRoundedDelete02),
-                      onPressed: () async {
-                        final confirmed = await showDialog<bool>(
-                          context: context,
-                          builder: (ctx) => AlertDialog(
-                            title: Text('Delete ${cat.name}?'),
-                            content: const Text(
-                              'Existing transactions will be kept. Linked payee rules will lose this category.',
-                            ),
-                            actions: [
-                              TextButton(
-                                onPressed: () => Navigator.pop(ctx, false),
-                                child: const Text('Cancel'),
-                              ),
-                              FilledButton(
-                                onPressed: () => Navigator.pop(ctx, true),
-                                child: const Text('Delete'),
-                              ),
-                            ],
-                          ),
-                        );
-                        if (confirmed == true && context.mounted) {
-                          await previewSave(
-                            context,
-                            ref,
-                            'category:${cat.id}',
-                            cat.name,
-                            () => ref
-                                .read(ledgerDaoProvider)
-                                .changeCategory(
-                                  cat,
-                                  name: cat.name,
-                                  bucket: cat.bucket,
-                                  remove: true,
-                                ),
-                          );
-                        }
-                      },
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
+          ...incomeCats.map(categoryRow),
         ],
       ),
     );

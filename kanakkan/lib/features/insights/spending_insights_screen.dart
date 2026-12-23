@@ -50,7 +50,7 @@ class _InsightsState extends ConsumerState<SpendingInsightsScreen> {
     final theme = Theme.of(context), c = theme.colorScheme;
     final data = ref.watch(allTransactionsProvider);
     final cats = ref.watch(categoriesProvider).asData?.value ?? const [];
-    final names = {for (final cat in cats) cat.id: cat.name};
+    final categories = {for (final cat in cats) cat.id: cat};
     final history = mode == 2 ? ref.watch(_cycles) : null;
     final cycles =
         history?.asData?.value
@@ -263,7 +263,11 @@ class _InsightsState extends ConsumerState<SpendingInsightsScreen> {
             for (final entry in breakdown)
               ListTile(
                 contentPadding: EdgeInsets.zero,
-                title: Text(names[entry.key] ?? 'Uncategorized'),
+                leading: AppIcon(
+                  categoryIcon(categories[entry.key]?.iconName),
+                  color: c.onPrimaryContainer,
+                ),
+                title: Text(categories[entry.key]?.name ?? 'Uncategorized'),
                 subtitle: Text(
                   '${(100 * entry.value / totals.expenses).toStringAsFixed(1)}%',
                 ),

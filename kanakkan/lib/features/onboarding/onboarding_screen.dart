@@ -152,8 +152,9 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   }
 
   Future<void> _submitOnboarding() async {
-    if (_isSaving || !(_accountsFormKey.currentState?.validate() ?? false))
+    if (_isSaving || !(_accountsFormKey.currentState?.validate() ?? false)) {
       return;
+    }
     setState(() => _isSaving = true);
 
     try {
@@ -185,8 +186,9 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
           );
       if (mounted && !_skipCloud) {
         final sync = ref.read(supabaseSyncProvider);
-        if (sync.isConfigured && sync.currentUser != null)
+        if (sync.isConfigured && sync.currentUser != null) {
           await sync.tryBackgroundSync();
+        }
       }
     } catch (e) {
       if (mounted) {

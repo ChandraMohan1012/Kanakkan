@@ -419,43 +419,39 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               ),
             )
           else
-            ...recentTxns
-                .take(5)
-                .map(
-                  (txn) => Card(
-                    margin: const EdgeInsets.only(bottom: 8),
-                    child: ListTile(
-                      onTap: () => TagTransactionSheet.show(context, txn),
-                      title: Text(
-                        isOwnMove(txn) ? transferLabel(txn) : txn.payee,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                      subtitle: Text(
-                        isOwnMove(txn)
-                            ? 'Transfer'
-                            : switch (txn.type) {
-                                'credit' => 'Income',
-                                'transfer' => 'Friend / Transfer',
-                                _ => txn.bucket?.toUpperCase() ?? 'UNTAGGED',
-                              },
-                      ),
-                      trailing: Text(
-                        CurrencyUtils.formatPaise(
-                          txn.type == 'debit'
-                              ? -txn.amountPaise
-                              : txn.amountPaise,
-                          showDecimals: true,
-                        ),
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color: txn.type == 'credit'
-                              ? c.onPrimaryContainer
-                              : theme.colorScheme.onSurface,
-                        ),
-                      ),
+            ...recentTxns.map(
+              (txn) => Card(
+                margin: const EdgeInsets.only(bottom: 8),
+                child: ListTile(
+                  onTap: () => TagTransactionSheet.show(context, txn),
+                  title: Text(
+                    isOwnMove(txn) ? transferLabel(txn) : txn.payee,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: Text(
+                    isOwnMove(txn)
+                        ? 'Transfer'
+                        : switch (txn.type) {
+                            'credit' => 'Income',
+                            'transfer' => 'Friend / Transfer',
+                            _ => txn.bucket?.toUpperCase() ?? 'UNTAGGED',
+                          },
+                  ),
+                  trailing: Text(
+                    CurrencyUtils.formatPaise(
+                      txn.type == 'debit' ? -txn.amountPaise : txn.amountPaise,
+                      showDecimals: true,
+                    ),
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: txn.type == 'credit'
+                          ? c.onPrimaryContainer
+                          : theme.colorScheme.onSurface,
                     ),
                   ),
                 ),
+              ),
+            ),
         ],
       ),
     );
