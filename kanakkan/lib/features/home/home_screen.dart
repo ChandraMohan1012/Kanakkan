@@ -1,3 +1,5 @@
+import '../../core/widgets/ledger_panel.dart';
+
 import 'package:hugeicons/hugeicons.dart';
 import 'package:kanakkan/core/widgets/app_icon.dart';
 import 'package:intl/intl.dart';
@@ -21,7 +23,8 @@ import '../transactions/tag_transaction_sheet.dart';
 class HomeScreen extends ConsumerStatefulWidget {
   final VoidCallback? onOpenSpends;
 
-  const HomeScreen({super.key, this.onOpenSpends});
+  const HomeScreen({super.key, this.onOpenSpends, this.addAction});
+  final Widget? addAction;
 
   @override
   ConsumerState<HomeScreen> createState() => _HomeScreenState();
@@ -37,6 +40,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       return const HomeSkeletonScreen();
     }
     final accounts = accountsAsync.asData?.value ?? const [];
+    final categories = {
+      for (final item
+          in ref.watch(categoriesProvider).asData?.value ?? const <Category>[])
+        item.id: item.iconName,
+    };
     final drafts = ref.watch(draftsProvider);
     final summary = ref.watch(cycleSummaryProvider);
     final pendingLoans =
@@ -137,319 +145,410 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       );
     }
     return SafeArea(
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 104),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            padding: const EdgeInsets.all(18),
-            decoration: BoxDecoration(
-              color: c.primary,
-              borderRadius: BorderRadius.circular(24),
-            ),
-            child: DefaultTextStyle(
-              style: theme.textTheme.titleMedium!.copyWith(
-                color: c.onPrimary,
-                fontWeight: FontWeight.w700,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+              children: [
+                LedgerPanel(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const Expanded(child: Text('Total balance')),
-                      IconButton(
-                        tooltip: hidden ? 'Show balances' : 'Hide balances',
-                        onPressed: () => setState(() => hidden = !hidden),
-                        icon: AppIcon(
-                          hidden
-                              ? HugeIcons.strokeRoundedViewOff
-                              : HugeIcons.strokeRoundedView,
-                          color: c.onPrimary,
+                      Row(
+                        children: [
+                          const Flexible(child: Text('Total balance')),
+                          IconButton(
+                            tooltip: hidden ? 'Show balances' : 'Hide balances',
+                            onPressed: () => setState(() => hidden = !hidden),
+                            icon: AppIcon(
+                              hidden
+                                  ? HugeIcons.strokeRoundedViewOff
+                                  : HugeIcons.strokeRoundedView,
+                              color: c.primary.r > c.primary.g
+                                  ? c.onSurface
+                                  : Colors.white,
+                            ),
+                          ),
+                        ],
+                      ),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          money(totalPaise),
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 36,
+                            height: 1.08,
+                            letterSpacing: -1,
+                          ),
+                        ),
+                      ),
+                      InkWell(
+                        onTap: hidden ? null : details,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 7),
+                          child: Wrap(
+                            spacing: 12,
+                            runSpacing: 4,
+                            children: [
+                              for (final pair in [
+                                ('Cash', cashPaise),
+                                ('Bank', bankPaise),
+                              ])
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(pair.$1),
+                                    const SizedBox(width: 7),
+                                    Flexible(child: Text(money(pair.$2))),
+                                  ],
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      Material(
+                        color: c.secondaryContainer,
+                        borderRadius: BorderRadius.circular(13),
+                        child: InkWell(
+                          onTap: () => SalaryGoalSheet.show(context),
+                          borderRadius: BorderRadius.circular(13),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 7,
+                            ),
+                            child: DefaultTextStyle(
+                              style: theme.textTheme.titleSmall!.copyWith(
+                                color: c.onSecondaryContainer,
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    flex: 3,
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          summary == null
+                                              ? 'Set salary & goal'
+                                              : 'Safe to spend today',
+                                        ),
+                                        if (summary != null)
+                                          Text(
+                                            money(summary.dailySafePaise),
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.w800,
+                                              fontSize: 24,
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                  if (summary == null)
+                                    const AppIcon(
+                                      HugeIcons.strokeRoundedArrowRight01,
+                                    )
+                                  else ...[
+                                    Container(
+                                      width: 1,
+                                      height: 28,
+                                      margin: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                      ),
+                                      color: c.onPrimaryContainer,
+                                    ),
+                                    Flexible(
+                                      flex: 2,
+                                      fit: FlexFit.loose,
+                                      child: Text(
+                                        '${summary.daysLeft} days left',
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                     ],
                   ),
-                  FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      money(totalPaise),
-                      style: const TextStyle(
-                        fontSize: 36,
-                        fontWeight: FontWeight.w800,
+                ),
+                if (salaryCredit != null) ...[
+                  const SizedBox(height: 12),
+                  Card(
+                    color: theme.colorScheme.primaryContainer.withValues(
+                      alpha: 0.45,
+                    ),
+                    child: ListTile(
+                      leading: CircleAvatar(
+                        backgroundColor: theme.colorScheme.primaryContainer,
+                        child: AppIcon(
+                          HugeIcons.strokeRoundedMoney01,
+                          color: theme.colorScheme.onPrimaryContainer,
+                        ),
+                      ),
+                      title: Text(
+                        'Salary credit detected (${CurrencyUtils.formatPaise(salaryCredit.amountPaise)})',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      subtitle: const Text(
+                        'Tap Start to begin a new salary cycle',
+                      ),
+                      trailing: FilledButton(
+                        onPressed: () => SalaryGoalSheet.show(context),
+                        child: const Text('Start'),
                       ),
                     ),
                   ),
-                  InkWell(
-                    onTap: hidden ? null : details,
+                ],
+
+                if (summary != null && summary.untaggedCount > 0) ...[
+                  const SizedBox(height: 12),
+                  Card(
+                    color: c.secondaryContainer,
+                    child: ListTile(
+                      leading: AppIcon(
+                        HugeIcons.strokeRoundedLabel,
+                        color: c.onSecondaryContainer,
+                      ),
+                      title: Text(
+                        '${summary.untaggedCount} untagged spend${summary.untaggedCount == 1 ? '' : 's'}',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          color: c.onSecondaryContainer,
+                        ),
+                      ),
+                      subtitle: const Text(
+                        'Tap to classify as Need, Want, or Saving',
+                      ),
+                      trailing: const AppIcon(
+                        HugeIcons.strokeRoundedArrowRight01,
+                      ),
+                      onTap: widget.onOpenSpends,
+                    ),
+                  ),
+                ],
+
+                if (pendingLoans.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    'Pending with Friends',
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  ...pendingLoans.map(
+                    (loan) => _FriendLoanCard(
+                      loan: loan,
+                      accounts: accounts,
+                      onSettle: (accountId) => ref
+                          .read(ledgerDaoProvider)
+                          .settleFriendLoan(
+                            loanId: loan.id,
+                            accountId: accountId,
+                          ),
+                    ),
+                  ),
+                ],
+
+                const SizedBox(height: 8),
+                Card(
+                  child: InkWell(
+                    onTap: insights,
+                    borderRadius: BorderRadius.circular(18),
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      child: Row(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      child: Column(
                         children: [
-                          for (final item in [
-                            ('Cash', cashPaise),
-                            ('Bank', bankPaise),
-                          ])
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [Text(item.$1), Text(money(item.$2))],
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  "Today’s spending",
+                                  style: theme.textTheme.titleMedium,
+                                ),
                               ),
-                            ),
+                              Flexible(
+                                fit: FlexFit.tight,
+                                child: Text(
+                                  money(todayPaise),
+                                  textAlign: TextAlign.end,
+                                  style: theme.textTheme.titleLarge,
+                                ),
+                              ),
+                              const AppIcon(
+                                HugeIcons.strokeRoundedArrowRight01,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              for (final d in days)
+                                Expanded(
+                                  child: Column(
+                                    children: [
+                                      SizedBox(
+                                        height: 52,
+                                        child: Align(
+                                          alignment: Alignment.bottomCenter,
+                                          child: Container(
+                                            margin: const EdgeInsets.symmetric(
+                                              horizontal: 4,
+                                            ),
+                                            height: peak == 0
+                                                ? 2
+                                                : 2 + 50 * byDay[d]! / peak,
+                                            decoration: BoxDecoration(
+                                              color: d == today
+                                                  ? c.onPrimaryContainer
+                                                  : c.secondary,
+                                              borderRadius:
+                                                  BorderRadius.circular(7),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      FittedBox(
+                                        child: Text(
+                                          DateFormat('EEE').format(d),
+                                          style: TextStyle(
+                                            color: d == today
+                                                ? c.onPrimaryContainer
+                                                : c.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ],
+                          ),
                         ],
                       ),
                     ),
                   ),
-                  Material(
-                    color: c.secondaryContainer,
-                    borderRadius: BorderRadius.circular(14),
-                    child: ListTile(
-                      onTap: () => SalaryGoalSheet.show(context),
-                      textColor: c.onSecondaryContainer,
-                      title: Text(
-                        summary == null
-                            ? 'Set salary & goal'
-                            : 'Safe to spend today',
+                ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Recent Activity',
+                        style: theme.textTheme.titleLarge,
                       ),
-                      subtitle: summary == null
-                          ? null
-                          : Text(
-                              money(summary.dailySafePaise),
-                              style: TextStyle(
-                                color: c.onSecondaryContainer,
-                                fontSize: 21,
-                                fontWeight: FontWeight.w800,
+                    ),
+                    TextButton(
+                      onPressed: widget.onOpenSpends,
+                      child: const Text('See all'),
+                    ),
+                  ],
+                ),
+                const PendingRows('entry:'),
+                const PendingRows('cycle:'),
+                if (recentTxns.isEmpty &&
+                    !drafts.keys.any((k) => k.startsWith('entry:')))
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        children: [
+                          AppIcon(
+                            HugeIcons.strokeRoundedReceiptText,
+                            size: 36,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(height: 8),
+                          const Text(
+                            'No transactions recorded yet.',
+                            style: TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Tap + to add your first manual spend or income.',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                else
+                  Card(
+                    child: Column(
+                      children: [
+                        for (final (i, txn) in recentTxns.indexed) ...[
+                          if (i > 0)
+                            const Divider(height: 1, indent: 14, endIndent: 14),
+                          ListTile(
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                            ),
+                            visualDensity: const VisualDensity(vertical: -4),
+                            leading: CircleAvatar(
+                              backgroundColor: c.primaryContainer,
+                              child: AppIcon(
+                                isOwnMove(txn)
+                                    ? HugeIcons.strokeRoundedRefresh
+                                    : txn.type == 'credit'
+                                    ? HugeIcons.strokeRoundedUser
+                                    : categoryIcon(categories[txn.categoryId]),
+                                color: c.onPrimaryContainer,
                               ),
                             ),
-                      trailing: summary == null
-                          ? const AppIcon(HugeIcons.strokeRoundedArrowRight01)
-                          : Text('${summary.daysLeft} days left'),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (salaryCredit != null) ...[
-            const SizedBox(height: 12),
-            Card(
-              color: theme.colorScheme.primaryContainer.withValues(alpha: 0.45),
-              child: ListTile(
-                leading: CircleAvatar(
-                  backgroundColor: theme.colorScheme.primaryContainer,
-                  child: AppIcon(
-                    HugeIcons.strokeRoundedMoney01,
-                    color: theme.colorScheme.onPrimaryContainer,
-                  ),
-                ),
-                title: Text(
-                  'Salary credit detected (${CurrencyUtils.formatPaise(salaryCredit.amountPaise)})',
-                  style: const TextStyle(fontWeight: FontWeight.w700),
-                ),
-                subtitle: const Text('Tap Start to begin a new salary cycle'),
-                trailing: FilledButton(
-                  onPressed: () => SalaryGoalSheet.show(context),
-                  child: const Text('Start'),
-                ),
-              ),
-            ),
-          ],
-
-          if (summary != null && summary.untaggedCount > 0) ...[
-            const SizedBox(height: 12),
-            Card(
-              color: c.secondaryContainer,
-              child: ListTile(
-                leading: AppIcon(
-                  HugeIcons.strokeRoundedLabel,
-                  color: c.onSecondaryContainer,
-                ),
-                title: Text(
-                  '${summary.untaggedCount} untagged spend${summary.untaggedCount == 1 ? '' : 's'}',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w600,
-                    color: c.onSecondaryContainer,
-                  ),
-                ),
-                subtitle: const Text(
-                  'Tap to classify as Need, Want, or Saving',
-                ),
-                trailing: const AppIcon(HugeIcons.strokeRoundedArrowRight01),
-                onTap: widget.onOpenSpends,
-              ),
-            ),
-          ],
-
-          if (pendingLoans.isNotEmpty) ...[
-            const SizedBox(height: 16),
-            Text(
-              'Pending with Friends',
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(height: 8),
-            ...pendingLoans.map(
-              (loan) => _FriendLoanCard(
-                loan: loan,
-                accounts: accounts,
-                onSettle: (accountId) => ref
-                    .read(ledgerDaoProvider)
-                    .settleFriendLoan(loanId: loan.id, accountId: accountId),
-              ),
-            ),
-          ],
-
-          const SizedBox(height: 16),
-          Card(
-            child: InkWell(
-              onTap: insights,
-              borderRadius: BorderRadius.circular(18),
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            "Today’s spending",
-                            style: theme.textTheme.titleMedium,
-                          ),
-                        ),
-                        Flexible(
-                          child: Text(
-                            money(todayPaise),
-                            style: theme.textTheme.titleLarge,
-                          ),
-                        ),
-                        const AppIcon(HugeIcons.strokeRoundedArrowRight01),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    Row(
-                      children: [
-                        for (final d in days)
-                          Expanded(
-                            child: Column(
-                              children: [
-                                SizedBox(
-                                  height: 74,
-                                  child: Align(
-                                    alignment: Alignment.bottomCenter,
-                                    child: Container(
-                                      margin: const EdgeInsets.symmetric(
-                                        horizontal: 4,
-                                      ),
-                                      height: peak == 0
-                                          ? 2
-                                          : 2 + 72 * byDay[d]! / peak,
-                                      decoration: BoxDecoration(
-                                        color: d == today
-                                            ? c.onPrimaryContainer
-                                            : c.secondary,
-                                        borderRadius: BorderRadius.circular(7),
-                                      ),
-                                    ),
+                            onTap: () => TagTransactionSheet.show(context, txn),
+                            title: Text(
+                              isOwnMove(txn) ? transferLabel(txn) : txn.payee,
+                              style: theme.textTheme.titleMedium,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: Text(
+                              '${isOwnMove(txn) ? "Transfer" : accounts.where((a) => a.id == txn.accountId).firstOrNull?.name ?? txn.source}  •  ${DateUtils.isSameDay(today, txn.timestamp.toLocal()) ? "Today" : DateFormat("d MMM").format(txn.timestamp.toLocal())}',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            trailing: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxWidth:
+                                    MediaQuery.sizeOf(context).width * .31,
+                              ),
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  '${txn.type == "credit" ? "+" : ""}${CurrencyUtils.formatPaise(txn.type == "debit" ? -txn.amountPaise : txn.amountPaise, showDecimals: txn.amountPaise % 100 != 0)}',
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    color: txn.type == 'credit'
+                                        ? c.onPrimaryContainer
+                                        : c.onSurface,
                                   ),
                                 ),
-                                const SizedBox(height: 6),
-                                FittedBox(
-                                  child: Text(
-                                    DateFormat('EEE').format(d),
-                                    style: TextStyle(
-                                      color: d == today
-                                          ? c.onPrimaryContainer
-                                          : c.onSurfaceVariant,
-                                    ),
-                                  ),
-                                ),
-                              ],
+                              ),
                             ),
                           ),
+                        ],
                       ],
                     ),
-                  ],
-                ),
-              ),
+                  ),
+              ],
             ),
           ),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'Recent Activity',
-                  style: theme.textTheme.titleLarge,
-                ),
-              ),
-              TextButton(
-                onPressed: widget.onOpenSpends,
-                child: const Text('See all'),
-              ),
-            ],
-          ),
-          const PendingRows('entry:'),
-          const PendingRows('cycle:'),
-          if (recentTxns.isEmpty &&
-              !drafts.keys.any((k) => k.startsWith('entry:')))
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  children: [
-                    AppIcon(
-                      HugeIcons.strokeRoundedReceiptText,
-                      size: 36,
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'No transactions recorded yet.',
-                      style: TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Tap + to add your first manual spend or income.',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            )
-          else
-            ...recentTxns.map(
-              (txn) => Card(
-                margin: const EdgeInsets.only(bottom: 8),
-                child: ListTile(
-                  onTap: () => TagTransactionSheet.show(context, txn),
-                  title: Text(
-                    isOwnMove(txn) ? transferLabel(txn) : txn.payee,
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  subtitle: Text(
-                    isOwnMove(txn)
-                        ? 'Transfer'
-                        : switch (txn.type) {
-                            'credit' => 'Income',
-                            'transfer' => 'Friend / Transfer',
-                            _ => txn.bucket?.toUpperCase() ?? 'UNTAGGED',
-                          },
-                  ),
-                  trailing: Text(
-                    CurrencyUtils.formatPaise(
-                      txn.type == 'debit' ? -txn.amountPaise : txn.amountPaise,
-                      showDecimals: true,
-                    ),
-                    style: TextStyle(
-                      fontWeight: FontWeight.w700,
-                      color: txn.type == 'credit'
-                          ? c.onPrimaryContainer
-                          : theme.colorScheme.onSurface,
-                    ),
-                  ),
-                ),
+          if (widget.addAction != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: widget.addAction,
               ),
             ),
         ],

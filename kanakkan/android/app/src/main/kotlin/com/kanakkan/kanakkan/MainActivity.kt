@@ -15,6 +15,49 @@ import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterFragmentActivity() {
+    // Some devices persist an SMS without delivering its live broadcast.
+    // Notify Dart only that the inbox changed. Use the existing permission-
+    // checked scanner and ledger deduplication for the actual messages.
+    private val inboxHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var observingInbox = false
+    private val refreshInbox = Runnable {
+        if (observingInbox && hasSmsPermissions()) {
+            SmsReceiver.eventSink?.success(mapOf("inboxChanged" to true))
+        }
+    }
+    private val inboxObserver = object : android.database.ContentObserver(inboxHandler) {
+        override fun onChange(selfChange: Boolean) {
+            inboxHandler.removeCallbacks(refreshInbox)
+            inboxHandler.postDelayed(refreshInbox, 900L)
+        }
+    }
+    private fun observeInbox() {
+        if (observingInbox || !hasSmsPermissions() || SmsReceiver.eventSink == null) return
+        try {
+            contentResolver.registerContentObserver(
+                android.provider.Telephony.Sms.CONTENT_URI, true, inboxObserver
+            )
+            observingInbox = true
+        } catch (_: SecurityException) {
+            // Permission can change between checking and registering.
+        }
+    }
+    private fun stopObservingInbox() {
+        inboxHandler.removeCallbacks(refreshInbox)
+        if (observingInbox) contentResolver.unregisterContentObserver(inboxObserver)
+        observingInbox = false
+    }
+
+    override fun onResume() {
+        super.onResume()
+        observeInbox()
+    }
+
+    override fun onPause() {
+        stopObservingInbox()
+        super.onPause()
+    }
+
     private var lockChannel: MethodChannel? = null
     private val screenReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context, intent: Intent) {
@@ -140,6 +183,7 @@ class MainActivity : FlutterFragmentActivity() {
             .setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                     SmsReceiver.eventSink = events
+                    observeInbox()
                     val buffered = SmsReceiver.getAndClearPendingSms(applicationContext)
                     for (sms in buffered) {
                         events?.success(sms)
@@ -147,6 +191,7 @@ class MainActivity : FlutterFragmentActivity() {
                 }
 
                 override fun onCancel(arguments: Any?) {
+                    stopObservingInbox()
                     SmsReceiver.eventSink = null
                 }
             })
@@ -195,12 +240,14 @@ class MainActivity : FlutterFragmentActivity() {
         if (requestCode == SMS_PERMISSION_REQUEST_CODE) {
             val granted = grantResults.isNotEmpty() &&
                 grantResults.all { it == PackageManager.PERMISSION_GRANTED }
+            if (granted) observeInbox()
             pendingPermissionResult?.success(granted)
             pendingPermissionResult = null
         }
     }
 
     override fun onDestroy() {
+        stopObservingInbox()
         SmsReceiver.eventSink = null
         UpiNotificationListener.eventSink = null
         ioExecutor.shutdown()

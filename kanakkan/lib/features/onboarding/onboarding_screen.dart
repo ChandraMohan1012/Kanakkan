@@ -206,22 +206,37 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Scaffold(
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: _step == 0
-              ? _buildAuthStep(theme)
-              : Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    BackButton(
-                      onPressed: _isSaving
-                          ? () {}
-                          : () => setState(() => _step = 0),
-                    ),
-                    Expanded(child: _buildAccountsStep(theme)),
-                  ],
-                ),
+      body: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              theme.colorScheme.primaryContainer,
+              theme.scaffoldBackgroundColor,
+            ],
+            stops: const [0, .45],
+          ),
+        ),
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: _step == 0
+                ? _buildAuthStep(theme)
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      IconButton(
+                        tooltip: 'Back',
+                        icon: const AppIcon(HugeIcons.strokeRoundedArrowLeft01),
+                        onPressed: _isSaving
+                            ? () {}
+                            : () => setState(() => _step = 0),
+                      ),
+                      Expanded(child: _buildAccountsStep(theme)),
+                    ],
+                  ),
+          ),
         ),
       ),
     );
@@ -231,6 +246,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     final sync = ref.watch(supabaseSyncProvider);
     final cloud = sync.isConfigured && sync.currentUser == null && !_skipCloud;
     return SingleChildScrollView(
+      padding: const EdgeInsets.only(top: 28, bottom: 28),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -240,7 +256,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             alignment: Alignment.centerLeft,
             child: CircleAvatar(
               radius: 28,
-              backgroundColor: theme.colorScheme.primaryContainer,
+              backgroundColor: theme.colorScheme.surface,
               child: AppIcon(
                 HugeIcons.strokeRoundedWallet01,
                 size: 28,
@@ -624,7 +640,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                       LengthLimitingTextInputFormatter(4),
                     ],
                     decoration: const InputDecoration(
-                      labelText: 'Last 3 or 4 digits',
+                      labelText: 'Last 3/4',
+                      labelStyle: TextStyle(fontSize: 13),
                       hintText: 'Optional',
                     ),
                     validator: (value) {
@@ -645,7 +662,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                       decimal: true,
                     ),
                     decoration: const InputDecoration(
-                      labelText: 'Current Balance',
+                      labelText: 'Balance',
                       hintText: '0',
                       prefixText: '₹ ',
                     ),

@@ -147,10 +147,17 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
         padding: const EdgeInsets.all(16),
         children: [
           Container(
-            constraints: const BoxConstraints(minHeight: 170),
+            constraints: const BoxConstraints(minHeight: 182),
             padding: const EdgeInsets.all(24),
             decoration: BoxDecoration(
-              color: theme.colorScheme.primaryContainer,
+              gradient: LinearGradient(
+                colors: [
+                  theme.colorScheme.primaryContainer,
+                  theme.colorScheme.secondaryContainer,
+                ],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
               borderRadius: BorderRadius.circular(24),
             ),
             child: Column(
@@ -168,7 +175,9 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
                       : user == null
                       ? 'Back up your ledger'
                       : 'Connected',
-                  style: theme.textTheme.headlineSmall,
+                  style: theme.textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
                 Text(
                   user?.email ??
@@ -189,152 +198,149 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
                 child: Text(_statusMessage!),
               ),
             ),
-            if (!sync.isConfigured)
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Cloud backup unavailable',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
+            const SizedBox(height: 12),
+          ],
+          if (!sync.isConfigured)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Cloud backup unavailable',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
                       ),
-                      const SizedBox(height: 8),
-                      const Text(
-                        'You can continue using this ledger offline. Cloud backup is not configured for this installation.',
-                      ),
-                    ],
-                  ),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'You can continue using this ledger offline. Cloud backup is not configured for this installation.',
+                    ),
+                  ],
                 ),
-              )
-            else if (user == null)
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text(
-                        'Sign in to Sync',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
+              ),
+            )
+          else if (user == null)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'Sign in to Sync',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
                       ),
-                      const SizedBox(height: 10),
+                    ),
+                    const SizedBox(height: 10),
 
-                      TextField(
-                        controller: _emailCtrl,
-                        keyboardType: TextInputType.emailAddress,
-                        decoration: const InputDecoration(
-                          labelText: 'Email address',
-                        ),
+                    TextField(
+                      controller: _emailCtrl,
+                      keyboardType: TextInputType.emailAddress,
+                      decoration: const InputDecoration(
+                        labelText: 'Email address',
                       ),
-                      const SizedBox(height: 12),
-                      TextField(
-                        controller: _passwordCtrl,
-                        obscureText: _obscurePassword,
-                        decoration: InputDecoration(
-                          labelText: 'Password',
-                          suffixIcon: IconButton(
-                            icon: AppIcon(
-                              _obscurePassword
-                                  ? HugeIcons.strokeRoundedViewOff
-                                  : HugeIcons.strokeRoundedView,
-                            ),
-                            onPressed: () => setState(
-                              () => _obscurePassword = !_obscurePassword,
-                            ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _passwordCtrl,
+                      obscureText: _obscurePassword,
+                      decoration: InputDecoration(
+                        labelText: 'Password',
+                        suffixIcon: IconButton(
+                          icon: AppIcon(
+                            _obscurePassword
+                                ? HugeIcons.strokeRoundedViewOff
+                                : HugeIcons.strokeRoundedView,
+                          ),
+                          onPressed: () => setState(
+                            () => _obscurePassword = !_obscurePassword,
                           ),
                         ),
                       ),
-                      const SizedBox(height: 14),
-                      FilledButton(
-                        onPressed: _isBusy
-                            ? null
-                            : () => _auth(isSignUp: false),
-                        child: const Text('Sign In'),
-                      ),
-                      const SizedBox(height: 8),
-                      OutlinedButton(
-                        onPressed: _isBusy ? null : () => _auth(isSignUp: true),
-                        child: const Text('Create Account'),
-                      ),
-                    ],
-                  ),
-                ),
-              )
-            else
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      const Text(
-                        'Automatic sync is enabled. Raw SMS stays on this device.',
-                      ),
-                      const SizedBox(height: 12),
-                      FilledButton.icon(
-                        onPressed: _isBusy ? null : _syncNow,
-                        icon: const AppIcon(HugeIcons.strokeRoundedCloudSync),
-                        label: Text(_isBusy ? 'Syncing...' : 'Sync Now'),
-                      ),
-                      const SizedBox(height: 8),
-                      OutlinedButton.icon(
-                        onPressed: _isBusy ? null : _changePasswordDialog,
-                        icon: const AppIcon(
-                          HugeIcons.strokeRoundedResetPassword,
-                        ),
-                        label: const Text('Change Password'),
-                      ),
-                      const SizedBox(height: 4),
-                      TextButton(
-                        onPressed: _isBusy
-                            ? null
-                            : () async {
-                                try {
-                                  await sync.signOut();
-                                } catch (e) {
-                                  if (!context.mounted) return;
-                                  final force = await showDialog<bool>(
-                                    context: context,
-                                    builder: (ctx) => AlertDialog(
-                                      title: const Text('Unsynced Changes'),
-                                      content: Text(
-                                        '$e\n\nSigning out now will discard unsynced local changes.',
-                                      ),
-                                      actions: [
-                                        TextButton(
-                                          onPressed: () =>
-                                              Navigator.of(ctx).pop(false),
-                                          child: const Text('Cancel'),
-                                        ),
-                                        FilledButton(
-                                          onPressed: () =>
-                                              Navigator.of(ctx).pop(true),
-                                          child: const Text('Force Sign Out'),
-                                        ),
-                                      ],
-                                    ),
-                                  );
-                                  if (force != true) return;
-                                  await sync.signOut(force: true);
-                                }
-                                if (context.mounted) {
-                                  Navigator.of(context)
-                                      .popUntil((route) => route.isFirst);
-                                }
-                              },
-                        child: const Text('Sign Out'),
-                      ),
-                    ],
-                  ),
+                    ),
+                    const SizedBox(height: 14),
+                    FilledButton(
+                      onPressed: _isBusy ? null : () => _auth(isSignUp: false),
+                      child: const Text('Sign In'),
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton(
+                      onPressed: _isBusy ? null : () => _auth(isSignUp: true),
+                      child: const Text('Create Account'),
+                    ),
+                  ],
                 ),
               ),
-          ],
+            )
+          else
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'Automatic sync is enabled. Raw SMS stays on this device.',
+                    ),
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                      onPressed: _isBusy ? null : _syncNow,
+                      icon: const AppIcon(HugeIcons.strokeRoundedCloudSync),
+                      label: Text(_isBusy ? 'Syncing...' : 'Sync Now'),
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      onPressed: _isBusy ? null : _changePasswordDialog,
+                      icon: const AppIcon(HugeIcons.strokeRoundedResetPassword),
+                      label: const Text('Change Password'),
+                    ),
+                    const SizedBox(height: 4),
+                    TextButton(
+                      onPressed: _isBusy
+                          ? null
+                          : () async {
+                              try {
+                                await sync.signOut();
+                              } catch (e) {
+                                if (!context.mounted) return;
+                                final force = await showDialog<bool>(
+                                  context: context,
+                                  builder: (ctx) => AlertDialog(
+                                    title: const Text('Unsynced Changes'),
+                                    content: Text(
+                                      '$e\n\nSigning out now will discard unsynced local changes.',
+                                    ),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () =>
+                                            Navigator.of(ctx).pop(false),
+                                        child: const Text('Cancel'),
+                                      ),
+                                      FilledButton(
+                                        onPressed: () =>
+                                            Navigator.of(ctx).pop(true),
+                                        child: const Text('Force Sign Out'),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                                if (force != true) return;
+                                await sync.signOut(force: true);
+                              }
+                              if (context.mounted) {
+                                Navigator.of(context)
+                                    .popUntil((route) => route.isFirst);
+                              }
+                            },
+                      child: const Text('Sign Out'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
         ],
       ),
     );

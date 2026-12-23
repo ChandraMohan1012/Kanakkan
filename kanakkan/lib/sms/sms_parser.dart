@@ -79,7 +79,7 @@ class SmsParser {
   );
 
   static final RegExp _last4Regex = RegExp(
-    r'(?:a/c|acct|account|card)\s*(?:no\.?\s*)?(?:ending\s*(?:with|in)?\s*)?(?:[xX*•]+\s*)?(\d{3,4})\b',
+    r'\b(?:a/c|acct|account|card)\s*(?:no\.?\s*)?[:\-]?\s*(?:ending\s*(?:with|in)?\s*)?(?:[xX*•]+[\s-]*)?(\d{3,4})\b',
     caseSensitive: false,
   );
 
@@ -166,7 +166,15 @@ class SmsParser {
         ? 'ATM Cash Withdrawal'
         : (_inferPayee(normalized, type) ?? upiVpa ?? bankName);
 
-    final at = BankTime.extractExplicitTransactionTimestamp(normalized);
+    // Some alerts separate the printed date and time with a comma or
+    // dash instead of a space. Normalize only a date next to a clock.
+    final timed = normalized.replaceAllMapped(
+      RegExp(
+        r'\b(\d{1,2}[-/](?:\d{1,2}|[A-Za-z]{3,9})[-/](?:20\d{2}|\d{2}))\s*[,-]\s*(?=\d{1,2}:\d{2})',
+      ),
+      (m) => '${m[1]} ',
+    );
+    final at = BankTime.extractExplicitTransactionTimestamp(timed);
     return SmsParseResult.parsed(
       ParsedSmsTransaction(
         bankName: bankName,

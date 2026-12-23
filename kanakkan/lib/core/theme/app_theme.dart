@@ -36,7 +36,108 @@ ThemeData buildKanakkanTheme(AppPalette palette, Brightness brightness) {
   );
   return base.copyWith(
     scaffoldBackgroundColor: bg,
-    textTheme: base.textTheme.apply(bodyColor: ink, displayColor: ink),
+
+    textTheme: base.textTheme
+        .apply(bodyColor: ink, displayColor: ink)
+        .copyWith(
+          titleLarge: TextStyle(
+            fontFamily: 'Manrope',
+            fontSize: 20,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -.6,
+            color: ink,
+          ),
+          titleMedium: TextStyle(
+            fontFamily: 'Manrope',
+            fontSize: 16,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -.35,
+            color: ink,
+          ),
+          titleSmall: TextStyle(
+            fontFamily: 'Manrope',
+            fontSize: 14,
+            fontWeight: FontWeight.w700,
+            color: ink,
+          ),
+        ),
+    navigationBarTheme: NavigationBarThemeData(
+      height: 64,
+      backgroundColor: c.surface,
+      elevation: 0,
+      surfaceTintColor: Colors.transparent,
+      indicatorColor: c.primaryContainer,
+    ),
+    appBarTheme: AppBarTheme(
+      backgroundColor: bg,
+      foregroundColor: ink,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      centerTitle: false,
+      titleTextStyle: TextStyle(
+        fontFamily: 'Manrope',
+        color: ink,
+        fontWeight: FontWeight.w800,
+        fontSize: 21,
+      ),
+    ),
+    floatingActionButtonTheme: FloatingActionButtonThemeData(
+      backgroundColor: action,
+      foregroundColor: onAction,
+      elevation: 3,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      fillColor: c.surface,
+      contentPadding: const EdgeInsets.symmetric(vertical: 16, horizontal: 14),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide(color: c.outlineVariant),
+      ),
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide(color: accent, width: 1.6),
+      ),
+    ),
+    bottomSheetTheme: BottomSheetThemeData(
+      backgroundColor: c.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: c.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+    ),
+    chipTheme: ChipThemeData(
+      backgroundColor: c.surface,
+      selectedColor: c.primaryContainer,
+      side: BorderSide(color: c.outlineVariant),
+      labelStyle: TextStyle(
+        color: ink,
+        fontFamily: 'Manrope',
+        fontWeight: FontWeight.w700,
+      ),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(48, 48),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
+    ),
+    listTileTheme: ListTileThemeData(
+      iconColor: accent,
+      textColor: ink,
+      subtitleTextStyle: TextStyle(
+        fontSize: 13,
+        fontFamily: 'Manrope',
+        color: c.onSurfaceVariant,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+
     dividerColor: c.outlineVariant,
     iconTheme: IconThemeData(color: accent, size: 22),
     textButtonTheme: TextButtonThemeData(
@@ -44,7 +145,10 @@ ThemeData buildKanakkanTheme(AppPalette palette, Brightness brightness) {
     ),
     cardTheme: CardThemeData(
       color: c.surface,
-      elevation: 0,
+      elevation: 1,
+      shadowColor: ink.withValues(alpha: .12),
+      surfaceTintColor: Colors.transparent,
+      margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
         side: BorderSide(color: c.outlineVariant),
         borderRadius: BorderRadius.circular(18),

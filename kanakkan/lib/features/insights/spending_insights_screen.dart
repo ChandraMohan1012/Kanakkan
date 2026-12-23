@@ -1,3 +1,5 @@
+import '../../core/widgets/ledger_panel.dart';
+
 import 'package:hugeicons/hugeicons.dart';
 import 'package:kanakkan/core/widgets/app_icon.dart';
 
@@ -96,7 +98,7 @@ class _InsightsState extends ConsumerState<SpendingInsightsScreen> {
         : offset;
     final w = range(index), prior = range(index + 1), next = range(index - 1);
     final filters = Wrap(
-      spacing: 7,
+      spacing: 4,
       children: [
         for (final (i, name) in [
           'Week',
@@ -105,7 +107,9 @@ class _InsightsState extends ConsumerState<SpendingInsightsScreen> {
           'Custom',
         ].indexed)
           ChoiceChip(
-            label: Text(name),
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            labelPadding: const EdgeInsets.symmetric(horizontal: 3),
+            label: Text(name, style: const TextStyle(fontSize: 12)),
             selected: mode == i,
             showCheckmark: false,
             onSelected: (_) {
@@ -199,40 +203,49 @@ class _InsightsState extends ConsumerState<SpendingInsightsScreen> {
               ),
             ],
           ),
-          card([
-            Text(
-              totals.saved < 0 ? 'Deficit' : 'Savings',
-              style: theme.textTheme.titleMedium,
-            ),
-            Text(
-              money(totals.saved.abs()),
-              style: theme.textTheme.headlineMedium?.copyWith(
-                fontWeight: FontWeight.w800,
-                color: totals.saved < 0 ? c.error : c.onPrimaryContainer,
-              ),
-            ),
-            Text(
-              'Savings rate  ${totals.rate == null ? "—" : "${totals.rate!.toStringAsFixed(1)}%"}',
-            ),
-            Text(
-              prior == null
-                  ? 'No previous cycle'
-                  : before.isEmpty
-                  ? 'No previous data'
-                  : '${diff > 0 ? "+" : ""}${money(diff)} vs previous period',
-            ),
-            const Divider(height: 28),
-            Wrap(
-              spacing: 20,
-              runSpacing: 8,
+          LedgerPanel(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Income  ${money(totals.income)}'),
-                Text('Expenses  ${money(totals.expenses)}'),
+                Text(
+                  totals.saved < 0 ? 'Deficit' : 'Savings',
+                  style: const TextStyle(fontSize: 15),
+                ),
+                Text(
+                  money(totals.saved.abs()),
+                  style: const TextStyle(
+                    fontSize: 34,
+                    letterSpacing: -1,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                Text(
+                  'Savings rate  ${totals.rate == null ? "—" : "${totals.rate!.toStringAsFixed(1)}%"}',
+                ),
+                Text(
+                  prior == null
+                      ? 'No previous cycle'
+                      : before.isEmpty
+                      ? 'No previous data'
+                      : '${diff > 0 ? "+" : ""}${money(diff)} vs previous period',
+                ),
+                Divider(height: 24, color: c.surface.withValues(alpha: .4)),
+                Wrap(
+                  spacing: 20,
+                  runSpacing: 8,
+                  children: [
+                    Text('Income  ${money(totals.income)}'),
+                    Text('Expenses  ${money(totals.expenses)}'),
+                  ],
+                ),
               ],
             ),
-            const SizedBox(height: 12),
-            distribution(totals, c),
-          ]),
+          ),
+          if (totals.income > 0 && totals.saved >= 0)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 14, 4, 0),
+              child: distribution(totals, c),
+            ),
           card([
             Row(
               children: [
@@ -263,15 +276,36 @@ class _InsightsState extends ConsumerState<SpendingInsightsScreen> {
             for (final entry in breakdown)
               ListTile(
                 contentPadding: EdgeInsets.zero,
-                leading: AppIcon(
-                  categoryIcon(categories[entry.key]?.iconName),
-                  color: c.onPrimaryContainer,
+                leading: CircleAvatar(
+                  backgroundColor: c.primaryContainer,
+                  child: AppIcon(
+                    categoryIcon(categories[entry.key]?.iconName),
+                    color: c.onPrimaryContainer,
+                  ),
                 ),
                 title: Text(categories[entry.key]?.name ?? 'Uncategorized'),
-                subtitle: Text(
-                  '${(100 * entry.value / totals.expenses).toStringAsFixed(1)}%',
+                subtitle: Padding(
+                  padding: const EdgeInsets.only(top: 7),
+                  child: LinearProgressIndicator(
+                    value: entry.value / totals.expenses,
+                    color: c.onPrimaryContainer,
+                    backgroundColor: c.primaryContainer,
+                    borderRadius: BorderRadius.circular(8),
+                    semanticsLabel:
+                        '${(100 * entry.value / totals.expenses).toStringAsFixed(1)}%',
+                  ),
                 ),
-                trailing: Text(money(entry.value)),
+
+                trailing: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(money(entry.value), style: theme.textTheme.titleSmall),
+                    Text(
+                      '${(100 * entry.value / totals.expenses).toStringAsFixed(1)}%',
+                    ),
+                  ],
+                ),
                 onTap: () => _details(
                   context,
                   selected,
@@ -364,7 +398,7 @@ class _Graph extends ConsumerWidget {
           children: [
             for (final item in [
               ('Income', total.income, c.onPrimaryContainer),
-              ('Expenses', total.expenses, c.tertiary),
+              ('Expenses', total.expenses, c.secondary),
             ])
               Row(
                 mainAxisSize: MainAxisSize.min,
@@ -382,37 +416,47 @@ class _Graph extends ConsumerWidget {
             child: Text('No income or expenses'),
           )
         else
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                for (final (i, w) in bins.indexed)
-                  Column(
-                    children: [
-                      Row(
+          LayoutBuilder(
+            builder: (context, box) {
+              final slot = math.max(20.0, box.maxWidth / bins.length / 2);
+              return SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final (i, w) in bins.indexed)
+                      Column(
                         children: [
-                          seriesBar(
-                            values[i].income,
-                            peak,
-                            c.onPrimaryContainer,
-                            'Income ${money(values[i].income)} ${label(w)}',
-                            () =>
-                                _details(context, w, (t) => t.type == 'credit'),
+                          Row(
+                            children: [
+                              seriesBar(
+                                slot,
+                                values[i].income,
+                                peak,
+                                c.onPrimaryContainer,
+                                'Income ${money(values[i].income)} ${label(w)}',
+                                () => _details(
+                                  context,
+                                  w,
+                                  (t) => t.type == 'credit',
+                                ),
+                              ),
+                              seriesBar(
+                                slot,
+                                values[i].expenses,
+                                peak,
+                                c.secondary,
+                                'Expenses ${money(values[i].expenses)} ${label(w)}',
+                                () => _details(context, w, isExpense),
+                              ),
+                            ],
                           ),
-                          seriesBar(
-                            values[i].expenses,
-                            peak,
-                            c.tertiary,
-                            'Expenses ${money(values[i].expenses)} ${label(w)}',
-                            () => _details(context, w, isExpense),
-                          ),
+                          Text(DateFormat('d').format(w.start)),
                         ],
                       ),
-                      Text(DateFormat('d MMM').format(w.start)),
-                    ],
-                  ),
-              ],
-            ),
+                  ],
+                ),
+              );
+            },
           ),
       ],
     );
@@ -456,6 +500,7 @@ Widget distribution(InsightTotals t, ColorScheme c) {
 }
 
 Widget seriesBar(
+  double slot,
   int value,
   int peak,
   Color color,
@@ -469,11 +514,20 @@ Widget seriesBar(
     child: InkWell(
       onTap: value == 0 ? null : openRows,
       child: SizedBox(
-        width: 44,
+        width: slot,
         height: 160,
         child: Align(
           alignment: Alignment.bottomCenter,
-          child: Container(width: 18, height: 160 * ratio, color: color),
+          child: Container(
+            width: 15,
+            height: 160 * ratio,
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(5),
+              ),
+            ),
+          ),
         ),
       ),
     ),

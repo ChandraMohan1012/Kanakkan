@@ -781,7 +781,7 @@ class SettingsScreen extends ConsumerWidget {
               child: InkWell(
                 onTap: profile,
                 child: Container(
-                  constraints: const BoxConstraints(minHeight: 190),
+                  constraints: const BoxConstraints(minHeight: 208),
                   padding: const EdgeInsets.symmetric(
                     horizontal: 18,
                     vertical: 24,
@@ -789,7 +789,7 @@ class SettingsScreen extends ConsumerWidget {
                   child: Row(
                     children: [
                       CircleAvatar(
-                        radius: 38,
+                        radius: 42,
                         backgroundColor: scheme.surface,
                         child: Text(
                           initial,
@@ -809,7 +809,7 @@ class SettingsScreen extends ConsumerWidget {
                             Text(
                               userName,
                               style: const TextStyle(
-                                fontSize: 22,
+                                fontSize: 24,
                                 fontWeight: FontWeight.w800,
                               ),
                             ),
@@ -851,7 +851,10 @@ class SettingsScreen extends ConsumerWidget {
                     color: scheme.onPrimaryContainer,
                   ),
                 ),
-                title: Text(groups[i].$1),
+                title: Text(
+                  groups[i].$1,
+                  style: theme.textTheme.titleSmall?.copyWith(fontSize: 15),
+                ),
                 trailing: const AppIcon(HugeIcons.strokeRoundedArrowRight01),
                 onTap: () => Navigator.push(
                   context,

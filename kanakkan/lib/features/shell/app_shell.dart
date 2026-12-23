@@ -112,12 +112,10 @@ class _AppShellState extends ConsumerState<AppShell>
     final bridge = ref.read(smsBridgeProvider);
     // Always start realtime listener so GPay/PhonePe notifications work even without SMS permission
     bridge.startRealtimeListener();
-    final granted = await bridge.checkPermissions();
-    if (granted) {
-      final settings = await ref.read(userSettingsProvider.future);
-      await bridge.scanInbox(
-        minTimestamp: settings?.trackingStartAt ?? DateTime.now(),
-      );
+    try {
+      await bridge.refreshInbox();
+    } catch (_) {
+      debugPrint('SMS inbox refresh failed. Will retry on resume.');
     }
   }
 
@@ -176,15 +174,8 @@ class _AppShellState extends ConsumerState<AppShell>
 
     return Scaffold(
       body: pages(),
-      floatingActionButton: _currentIndex <= 1
-          ? FloatingActionButton(
-              onPressed: () {
-                FeatureUsageTracker.instance.record('add_manual');
-                AddTransactionSheet.show(context);
-              },
-              child: const AppIcon(HugeIcons.strokeRoundedAdd01),
-            )
-          : null,
+      floatingActionButtonLocation: FloatingActionButtonLocation.startFloat,
+      floatingActionButton: _currentIndex == 1 ? _addButton() : null,
       bottomNavigationBar: bottomTabs(context),
     );
   }
@@ -211,6 +202,15 @@ class _AppShellState extends ConsumerState<AppShell>
     FeatureUsageTracker.instance.record(_tabs[i].toLowerCase());
   }
 
+  Widget _addButton() => FloatingActionButton(
+    heroTag: null,
+    tooltip: 'Add transaction',
+    onPressed: () {
+      FeatureUsageTracker.instance.record('add_manual');
+      AddTransactionSheet.show(context);
+    },
+    child: const AppIcon(HugeIcons.strokeRoundedAdd01),
+  );
   Widget pages() => PageView(
     controller: _pages,
     onPageChanged: _pageChanged,
@@ -221,7 +221,10 @@ class _AppShellState extends ConsumerState<AppShell>
         child: Navigator(
           key: _homeKey,
           onGenerateRoute: (_) => MaterialPageRoute<void>(
-            builder: (_) => HomeScreen(onOpenSpends: () => _openTab(1)),
+            builder: (_) => HomeScreen(
+              addAction: _addButton(),
+              onOpenSpends: () => _openTab(1),
+            ),
           ),
         ),
       ),
@@ -242,9 +245,14 @@ class _AppShellState extends ConsumerState<AppShell>
         for (int i = 0; i < _tabs.length; i++)
           NavigationDestination(
             label: _tabs[i],
-            icon: HugeIcon(icon: _icons[i], color: c.onSurfaceVariant),
+            icon: HugeIcon(
+              icon: _icons[i],
+              size: 25,
+              color: c.onSurfaceVariant,
+            ),
             selectedIcon: HugeIcon(
               icon: _icons[i],
+              size: 25,
               color: c.onPrimaryContainer,
             ),
           ),

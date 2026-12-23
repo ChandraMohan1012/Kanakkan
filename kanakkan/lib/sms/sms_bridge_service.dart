@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
 
 import '../data/local/daos/ledger_dao.dart';
@@ -189,6 +190,36 @@ class SmsBridgeService {
     }
   }
 
+  Future<int> refreshInbox({int limit = 200}) async {
+    if (!await checkPermissions()) return 0;
+    final settings = await dao.watchSettings().first;
+    if (settings == null || !settings.onboardingCompleted) return 0;
+    return scanInbox(
+      limit: limit,
+      minTimestamp: settings.trackingStartAt ?? settings.updatedAt,
+    );
+  }
+
+  Future<void> _receive(Map<dynamic, dynamic> event) async {
+    try {
+      if (event['inboxChanged'] == true) {
+        await refreshInbox(limit: 20);
+        return;
+      }
+      final sms = RawSmsMessage.fromMap(event);
+      await _enqueue(() async {
+        final settings = await dao.watchSettings().first;
+        if (settings == null || !settings.onboardingCompleted) return false;
+        final cutoff = settings.trackingStartAt ?? settings.updatedAt;
+        if (sms.timestamp.isBefore(cutoff)) return false;
+        return processIncomingSms(sms, minTimestamp: cutoff);
+      });
+    } catch (_) {
+      // No raw message in logs. The next resume scan can retry the import.
+      debugPrint('SMS processing failed. Will retry on resume.');
+    }
+  }
+
   void startRealtimeListener() {
     if (_subscription == null) {
       try {
@@ -196,8 +227,7 @@ class SmsBridgeService {
           dynamic event,
         ) {
           if (event is Map) {
-            final msg = RawSmsMessage.fromMap(event);
-            _enqueue(() => processIncomingSms(msg));
+            unawaited(_receive(event));
           }
         }, onError: (_) {});
       } on MissingPluginException {
