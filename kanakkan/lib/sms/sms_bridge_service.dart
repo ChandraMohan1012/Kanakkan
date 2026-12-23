@@ -280,7 +280,7 @@ class SmsBridgeService {
         if (result.status == SmsParseStatus.ignored) continue;
         page.add((msg, result));
         final txn = result.transaction;
-        if (txn == null || !txn.hasBankTime) continue;
+        if (txn == null || (!txn.hasBankTime && !allowReceiptTime(msg, txn, DateTime.now()))) continue;
         hashes.add(_hash(txn, txn.timestamp));
         hashes.add(_hash(txn, msg.timestamp));
       }
@@ -327,6 +327,117 @@ class SmsBridgeService {
     );
 
     return _saveSms(dao, sms, result, minTimestamp);
+  }
+
+
+  // Canara prints only a calendar date in these two UPI templates.
+  // Keep hasBankTime truthful and never infer a clock for historical scans.
+  static bool allowReceiptTime(RawSmsMessage sms, ParsedSmsTransaction txn,
+      DateTime now) {
+    final age = now.difference(sms.timestamp);
+    if (age.isNegative || age > const Duration(minutes: 5) ||
+        txn.timestamp != sms.timestamp || txn.upiRef == null ||
+        txn.last4 == null || txn.balancePaise == null ||
+        !RegExp(r'^(?:[A-Z]{2}-)?CANBNK(?:-S)?ParsedSmsTransaction txn, DateTime at) => DedupeEngine.computeHash(
+    type: txn.type, amountPaise: txn.amountPaise, last4: txn.last4 ?? '0000',
+    timestamp: at, payee: txn.payee, upiRef: txn.upiRef,
+  );
+
+  Future<bool> _saveSms(LedgerDao dao, RawSmsMessage sms, SmsParseResult result,
+      DateTime? minTimestamp) async {
+    if (result.status == SmsParseStatus.ignored) {
+      return false;
+    }
+
+    if (result.status == SmsParseStatus.unreadable ||
+        result.transaction == null) {
+      await dao.saveUnreadableSms(
+        sender: sms.sender,
+        body: sms.body,
+        receivedAt: sms.timestamp,
+      );
+      return false;
+    }
+
+    final txn = result.transaction!;
+    if (!txn.hasBankTime && !allowReceiptTime(sms, txn, DateTime.now())) {
+      await dao.saveUnreadableSms(
+        sender: sms.sender,
+        body: sms.body,
+        receivedAt: sms.timestamp,
+      );
+      return false;
+    }
+    if (minTimestamp != null && txn.timestamp.isBefore(minTimestamp)) return false;
+    final hash = _hash(txn, txn.timestamp);
+    return dao.recordSmsTransaction(
+      bankName: txn.bankName,
+      type: txn.type,
+      amountPaise: txn.amountPaise,
+      payee: txn.payee,
+      timestamp: txn.timestamp,
+      receivedAt: sms.timestamp,
+      legacyHash: _hash(txn, sms.timestamp),
+      rawSms: sms.body,
+      dedupeHash: hash,
+      last4: txn.last4,
+      upiVpa: txn.upiVpa,
+      reportedBalancePaise: txn.hasBankTime ? txn.balancePaise : null,
+      isAtmWithdrawal: txn.isAtmWithdrawal,
+    );
+  }
+
+  /// Parses and persists a GPay/PhonePe/Paytm notification when no bank SMS arrived.
+  Future<bool> processIncomingUpiNotification(RawUpiNotification notif) async {
+    final parsed = UpiNotificationParser.parse(
+      packageName: notif.packageName,
+      title: notif.title,
+      text: notif.text,
+      timestamp: notif.timestamp,
+    );
+    if (parsed == null) return false;
+
+    final hash = DedupeEngine.computeHash(
+      type: parsed.type,
+      amountPaise: parsed.amountPaise,
+      last4: 'gpay',
+      timestamp: parsed.timestamp,
+      payee: parsed.payee,
+    );
+
+    return dao.recordUpiNotificationTransaction(
+      appName: parsed.appName,
+      type: parsed.type,
+      amountPaise: parsed.amountPaise,
+      payee: parsed.payee,
+      timestamp: parsed.timestamp,
+      dedupeHash: hash,
+      upiVpa: parsed.upiVpa,
+    );
+  }
+}
+).hasMatch(sms.sender.toUpperCase())) {
+      return false;
+    }
+    final body = sms.body.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final match = RegExp(
+      r'^(?:Dear Customer,? )?Acct X+\d{3,4} (Dr\.?|credited with) INR '
+      r'[\d,]+(?:\.\d{1,2})? on (\d{2})/(\d{2})/(\d{2}|\d{4}) '
+      r'(to|from) [^;]+; ?UPI:\s*(\d{9,16}); ?Bal INR [\d,]+(?:\.\d{1,2})?\b',
+      caseSensitive: false,
+    ).firstMatch(body);
+    if (match == null || match[6] != txn.upiRef ||
+        RegExp(r'\d{1,2}:\d{2}|\b(?:failed|pending|declined|reversed)\b',
+            caseSensitive: false).hasMatch(body)) {
+      return false;
+    }
+    final debit = match[1]!.toLowerCase().startsWith('dr');
+    if (txn.type != (debit ? 'debit' : 'credit') ||
+        match[5]!.toLowerCase() != (debit ? 'to' : 'from')) return false;
+    final ist = sms.timestamp.toUtc().add(const Duration(hours: 5, minutes: 30));
+    final year = int.parse(match[4]!);
+    return ist.day == int.parse(match[2]!) && ist.month == int.parse(match[3]!) &&
+        ist.year == (year < 100 ? 2000 + year : year);
   }
 
   String _hash(ParsedSmsTransaction txn, DateTime at) => DedupeEngine.computeHash(
