@@ -260,7 +260,7 @@ class _AppShellState extends ConsumerState<AppShell>
       labelBehavior: NavigationDestinationLabelBehavior.alwaysHide,
       selectedIndex: _currentIndex,
       onDestinationSelected: _openTab,
-      indicatorColor: c.primaryContainer,
+      indicatorColor: Colors.transparent,
       destinations: [
         for (int i = 0; i < _tabs.length; i++)
           NavigationDestination(
@@ -268,12 +268,16 @@ class _AppShellState extends ConsumerState<AppShell>
             icon: HugeIcon(
               icon: _icons[i],
               size: 25,
-              color: c.onSurfaceVariant,
+              color: c.brightness == Brightness.dark
+                  ? const Color(0xFFA1A1AA)
+                  : const Color(0xFF71717A),
             ),
             selectedIcon: HugeIcon(
               icon: _icons[i],
               size: 25,
-              color: c.onPrimaryContainer,
+              color: c.brightness == Brightness.dark
+                  ? const Color(0xFF5EEAD4)
+                  : const Color(0xFF0F766E),
             ),
           ),
       ],
