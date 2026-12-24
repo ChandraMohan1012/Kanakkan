@@ -1,8 +1,15 @@
+import 'package:hugeicons/hugeicons.dart';
+import 'package:kanakkan/core/widgets/app_icon.dart';
+
+import 'widgets/category_grid_selector.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/utils/currency_utils.dart';
 import '../../providers/ledger_providers.dart';
+import '../../providers/optimistic.dart';
+import '../../data/local/daos/ledger_dao.dart' show TransferAlert;
 
 class AddTransactionSheet extends ConsumerStatefulWidget {
   const AddTransactionSheet({super.key});
@@ -24,7 +31,7 @@ class AddTransactionSheet extends ConsumerStatefulWidget {
       _AddTransactionSheetState();
 }
 
-enum _EntryKind { spend, income, salary, friend }
+enum _EntryKind { spend, income, transfer, salary, friend }
 
 class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
   final _formKey = GlobalKey<FormState>();
@@ -38,10 +45,12 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
   String? _selectedAccountId;
   String _selectedBucket = 'need';
   String? _selectedCategoryId;
+  String? _destination;
   bool _savePayeeRule = true;
   String _friendDirection = 'lent';
   bool _isPreAppLoan = false;
   bool _isSaving = false;
+  final Map<_EntryKind, String> _payeeDrafts = {};
 
   @override
   void initState() {
@@ -67,15 +76,16 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
     return '$d/$m/${dt.year}';
   }
 
-  String _formatTime(DateTime dt) {
-    final h = dt.hour.toString().padLeft(2, '0');
-    final min = dt.minute.toString().padLeft(2, '0');
-    return '$h:$min';
+  String _clock(int hour, int minute) {
+    final h = hour % 12 == 0 ? 12 : hour % 12;
+    return "$h:${minute.toString().padLeft(2, '0')} ${hour < 12 ? 'AM' : 'PM'}";
   }
 
+  String _formatTime(DateTime dt) => _clock(dt.hour, dt.minute);
+
   DateTime? _parseDate(String raw) {
-    final match =
-        RegExp(r'^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$').firstMatch(raw.trim());
+    final match = RegExp(r'^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$')
+        .firstMatch(raw.trim());
     if (match == null) return null;
     final day = int.tryParse(match.group(1)!);
     final month = int.tryParse(match.group(2)!);
@@ -89,8 +99,8 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
 
   ({int hour, int minute})? _parseTime(String raw) {
     final clean = raw.trim().toUpperCase();
-    final match =
-        RegExp(r'^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$').firstMatch(clean);
+    final match = RegExp(r'^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$')
+        .firstMatch(clean);
     if (match == null) return null;
     var hour = int.tryParse(match.group(1)!);
     final minute = int.tryParse(match.group(2)!);
@@ -132,25 +142,35 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
     final parsed = _parseTime(_timeController.text);
     final now = TimeOfDay.now();
     final picked = await showTimePicker(
+      builder: (ctx, child) => Localizations.override(
+        context: ctx,
+        locale: const Locale('en', 'US'),
+        child: MediaQuery(
+          data: MediaQuery.of(ctx).copyWith(alwaysUse24HourFormat: false),
+          child: child!,
+        ),
+      ),
       context: context,
       initialTime: parsed != null
           ? TimeOfDay(hour: parsed.hour, minute: parsed.minute)
           : now,
     );
     if (picked != null) {
-      final h = picked.hour.toString().padLeft(2, '0');
-      final m = picked.minute.toString().padLeft(2, '0');
-      _timeController.text = '$h:$m';
+      if (!mounted) return;
+      _timeController.text = _clock(picked.hour, picked.minute);
     }
   }
 
   Future<void> _save() async {
+    if (_isSaving) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
     final accounts = ref.read(accountsProvider).asData?.value ?? const [];
     if (accounts.isEmpty) return;
 
     final accountId = _selectedAccountId ?? accounts.first.id;
-    final amountPaise = CurrencyUtils.parseRupeesToPaise(_amountController.text);
+    final amountPaise = CurrencyUtils.parseRupeesToPaise(
+      _amountController.text,
+    );
     if (amountPaise <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Enter an amount greater than 0')),
@@ -165,67 +185,129 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
       final dao = ref.read(ledgerDaoProvider);
       final activeCycle = ref.read(activeCycleProvider).asData?.value;
 
-      if (_kind == _EntryKind.salary) {
-        final nextMonth = DateTime(
-          txnTimestamp.year,
-          txnTimestamp.month + 1,
-          txnTimestamp.day,
-        );
-        await dao.startSalaryCycle(
-          salaryAmountPaise: amountPaise,
-          savingsGoalPaise: activeCycle?.savingsGoalPaise ?? 0,
-          startDate: txnTimestamp,
-          expectedEndDate: nextMonth,
-        );
-        await dao.addTransaction(
-          accountId: accountId,
-          type: 'credit',
-          amountPaise: amountPaise,
-          payee: _payeeController.text.trim().isEmpty
-              ? 'Salary'
-              : _payeeController.text.trim(),
-          note: _noteController.text,
-          source: 'manual',
-          timestamp: txnTimestamp,
-        );
-      } else if (_kind == _EntryKind.friend) {
-        await dao.addFriendLoan(
-          personName: _payeeController.text.trim(),
-          direction: _friendDirection,
-          amountPaise: amountPaise,
-          accountId: _isPreAppLoan ? null : accountId,
-          adjustAccountBalance: !_isPreAppLoan,
-          note: _noteController.text,
-          timestamp: txnTimestamp,
-        );
+      if (_kind == _EntryKind.transfer) {
+        final to = _destination;
+        if (to == null || to == accountId) {
+          throw StateError('Choose a different account');
+        }
+        final confirmed = <String>{};
+        while (mounted) {
+          try {
+            await dao.moveOwnMoney(
+              accountId,
+              to,
+              amountPaise,
+              timestamp: txnTimestamp,
+              person: _payeeController.text,
+              memo: _noteController.text,
+              confirmedAlerts: confirmed,
+            );
+            break;
+          } on TransferAlert catch (match) {
+            if (!mounted) return;
+            final row = match.transaction;
+            final reuse = await showDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                title: const Text('Use existing bank entry?'),
+                content: Text(
+                  '${row.payee} • ${row.type} • ${CurrencyUtils.formatPaise(row.amountPaise, showDecimals: true)}\n${row.timestamp.toLocal()}\nLink this entry without counting it twice?',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: const Text('Cancel'),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text('Link entry'),
+                  ),
+                ],
+              ),
+            );
+            if (reuse != true || !mounted) return;
+            confirmed.add(row.id);
+          }
+        }
       } else {
-        final isDebit = _kind == _EntryKind.spend;
-        await dao.addTransaction(
-          accountId: accountId,
-          type: isDebit ? 'debit' : 'credit',
-          amountPaise: amountPaise,
-          payee: _payeeController.text.trim(),
-          cycleId: activeCycle?.id,
-          categoryId: _selectedCategoryId,
-          bucket: isDebit ? _selectedBucket : 'income',
-          note: _noteController.text,
-          source: 'manual',
-          timestamp: txnTimestamp,
-          savePayeeRule: isDebit && _savePayeeRule,
+        final name = _payeeController.text.trim();
+        final note = _noteController.text;
+        final label =
+            '${name.isEmpty ? _kind.name : name} • ${CurrencyUtils.formatPaise(amountPaise, showDecimals: true)}';
+        final pending = previewSave(
+          context,
+          ref,
+          'entry:new:${DateTime.now().microsecondsSinceEpoch}',
+          label,
+          () async {
+            if (_kind == _EntryKind.salary) {
+              await dao.db.transaction(() async {
+                final nextMonth = DateTime(
+                  txnTimestamp.year,
+                  txnTimestamp.month + 1,
+                  txnTimestamp.day,
+                );
+                await dao.startSalaryCycle(
+                  salaryAmountPaise: amountPaise,
+                  savingsGoalPaise: activeCycle?.savingsGoalPaise ?? 0,
+                  startDate: txnTimestamp,
+                  expectedEndDate: nextMonth,
+                );
+                await dao.addTransaction(
+                  accountId: accountId,
+                  type: 'credit',
+                  amountPaise: amountPaise,
+                  payee: name.isEmpty ? 'Salary' : name,
+                  note: note,
+                  source: 'manual',
+                  timestamp: txnTimestamp,
+                );
+              });
+            } else if (_kind == _EntryKind.friend) {
+              await dao.addFriendLoan(
+                personName: name,
+                direction: _friendDirection,
+                amountPaise: amountPaise,
+                accountId: _isPreAppLoan ? null : accountId,
+                adjustAccountBalance: !_isPreAppLoan,
+                note: note,
+                timestamp: txnTimestamp,
+              );
+            } else {
+              final isDebit = _kind == _EntryKind.spend;
+              await dao.addTransaction(
+                accountId: accountId,
+                type: isDebit ? 'debit' : 'credit',
+                amountPaise: amountPaise,
+                payee: name,
+                cycleId: activeCycle?.id,
+                categoryId: _selectedCategoryId,
+                bucket: isDebit ? _selectedBucket : 'income',
+                note: note,
+                source: 'manual',
+                timestamp: txnTimestamp,
+                savePayeeRule: isDebit && _savePayeeRule,
+              );
+            }
+          },
         );
+        Navigator.of(context).pop();
+        await pending;
+        return;
       }
 
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not save entry: $e')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Could not save entry: $e')));
       }
     } finally {
       if (mounted) setState(() => _isSaving = false);
     }
   }
+
+  // Member of _AddTransactionSheetState. Category comes from app_database.dart.
 
   @override
   Widget build(BuildContext context) {
@@ -264,53 +346,76 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                   const Spacer(),
                   IconButton(
                     onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(Icons.close_rounded),
+                    icon: const AppIcon(HugeIcons.strokeRoundedCancel01),
                   ),
                 ],
               ),
               const SizedBox(height: 12),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    for (final (kind, label, icon) in const [
-                      (_EntryKind.spend, 'Spend', Icons.arrow_upward_rounded),
-                      (_EntryKind.income, 'Income', Icons.arrow_downward_rounded),
-                      (_EntryKind.salary, 'Salary', Icons.payments_outlined),
-                      (_EntryKind.friend, 'Friend', Icons.handshake_outlined),
-                    ])
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: ChoiceChip(
-                          avatar: Icon(icon, size: 16),
-                          label: Text(
-                            label,
-                            maxLines: 1,
-                            softWrap: false,
-                          ),
-                          showCheckmark: false,
-                          selected: _kind == kind,
-                          onSelected: (_) {
-                            setState(() {
-                              _kind = kind;
-                              _selectedCategoryId = null;
-                              if (_kind == _EntryKind.salary &&
-                                  _payeeController.text.trim().isEmpty) {
-                                _payeeController.text = 'Monthly Salary';
-                              }
-                            });
-                          },
-                        ),
-                      ),
-                  ],
-                ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  for (final (kind, label, icon) in const [
+                    (
+                      _EntryKind.spend,
+                      'Spend',
+                      HugeIcons.strokeRoundedArrowUp02,
+                    ),
+                    (
+                      _EntryKind.income,
+                      'Income',
+                      HugeIcons.strokeRoundedArrowDown02,
+                    ),
+                    (
+                      _EntryKind.transfer,
+                      'Transfer',
+                      HugeIcons.strokeRoundedArrowLeftRight,
+                    ),
+                    (
+                      _EntryKind.salary,
+                      'Salary',
+                      HugeIcons.strokeRoundedMoney01,
+                    ),
+                    (
+                      _EntryKind.friend,
+                      'Friend',
+                      HugeIcons.strokeRoundedHandshake,
+                    ),
+                  ])
+                    ChoiceChip(
+                      avatar: AppIcon(icon, size: 16),
+                      label: Text(label, maxLines: 1, softWrap: false),
+                      showCheckmark: false,
+                      selected: _kind == kind,
+                      onSelected: (_) {
+                        if (_kind == kind) return;
+                        setState(() {
+                          final currentText = _payeeController.text;
+                          if (!(_kind == _EntryKind.salary &&
+                              currentText.trim() == 'Monthly Salary')) {
+                            _payeeDrafts[_kind] = currentText;
+                          }
+                          _kind = kind;
+                          _selectedCategoryId = null;
+                          final restored = _payeeDrafts[kind] ?? '';
+                          if (_kind == _EntryKind.salary &&
+                              restored.trim().isEmpty) {
+                            _payeeController.text = 'Monthly Salary';
+                          } else {
+                            _payeeController.text = restored;
+                          }
+                        });
+                      },
+                    ),
+                ],
               ),
               const SizedBox(height: 16),
               TextFormField(
                 controller: _amountController,
                 autofocus: true,
-                keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
                 decoration: const InputDecoration(
                   labelText: 'Amount',
                   prefixText: '₹ ',
@@ -329,11 +434,13 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                 textCapitalization: TextCapitalization.words,
                 decoration: InputDecoration(
                   labelText: switch (_kind) {
+                    _EntryKind.transfer => 'Person (optional)',
                     _EntryKind.spend => 'Paid to / For',
                     _EntryKind.friend => 'Friend Name',
                     _ => 'Source',
                   },
                   hintText: switch (_kind) {
+                    _EntryKind.transfer => 'e.g., Raj',
                     _EntryKind.spend => 'e.g., Chai, Swiggy, Rent',
                     _EntryKind.friend => 'e.g., Ravi, Karthik',
                     _ => 'e.g., Company, Freelance',
@@ -341,6 +448,7 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                 ),
                 validator: (value) {
                   if (_kind != _EntryKind.salary &&
+                      _kind != _EntryKind.transfer &&
                       (value == null || value.trim().isEmpty)) {
                     return _kind == _EntryKind.friend
                         ? 'Please enter friend name'
@@ -354,19 +462,53 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                   !(_kind == _EntryKind.friend && _isPreAppLoan))
                 DropdownButtonFormField<String>(
                   initialValue: effectiveAccountId,
-                  decoration: const InputDecoration(labelText: 'Account'),
+                  decoration: InputDecoration(
+                    labelText: _kind == _EntryKind.transfer
+                        ? 'From account'
+                        : 'Account',
+                  ),
                   items: accounts
                       .map(
                         (a) => DropdownMenuItem(
                           value: a.id,
                           child: Text(
-                            a.last4 != null ? '${a.name} (••${a.last4})' : a.name,
+                            a.last4 != null
+                                ? '${a.name} (••${a.last4})'
+                                : a.name,
                           ),
                         ),
                       )
                       .toList(),
-                  onChanged: (val) => setState(() => _selectedAccountId = val),
+                  onChanged: (val) => setState(() {
+                    _selectedAccountId = val;
+                    if (_destination == val) _destination = null;
+                  }),
                 ),
+              if (_kind == _EntryKind.transfer) ...[
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  key: ValueKey(effectiveAccountId),
+                  initialValue: _destination,
+                  decoration: const InputDecoration(labelText: 'To account'),
+                  items: [
+                    for (final a in accounts)
+                      if (a.id != effectiveAccountId)
+                        DropdownMenuItem(
+                          value: a.id,
+                          child: Text(
+                            a.last4 == null
+                                ? a.name
+                                : '${a.name} (••${a.last4})',
+                          ),
+                        ),
+                  ],
+                  validator: (v) => v == null ? 'Select another account' : null,
+                  onChanged: (v) => setState(() => _destination = v),
+                ),
+                const Text(
+                  'Transfers between your accounts do not count as income or spending.',
+                ),
+              ],
               const SizedBox(height: 12),
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -380,7 +522,10 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                         labelText: 'Date',
                         hintText: 'DD/MM/YYYY',
                         suffixIcon: IconButton(
-                          icon: const Icon(Icons.calendar_today_rounded, size: 18),
+                          icon: const AppIcon(
+                            HugeIcons.strokeRoundedCalendar01,
+                            size: 18,
+                          ),
                           onPressed: _pickDate,
                           tooltip: 'Pick date',
                         ),
@@ -398,19 +543,23 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                     flex: 2,
                     child: TextFormField(
                       controller: _timeController,
-                      keyboardType: TextInputType.datetime,
+                      readOnly: true,
+                      onTap: _pickTime,
                       decoration: InputDecoration(
                         labelText: 'Time',
-                        hintText: 'HH:MM',
+                        hintText: '5:30 PM',
                         suffixIcon: IconButton(
-                          icon: const Icon(Icons.schedule_rounded, size: 18),
+                          icon: const AppIcon(
+                            HugeIcons.strokeRoundedClock01,
+                            size: 18,
+                          ),
                           onPressed: _pickTime,
                           tooltip: 'Pick time',
                         ),
                       ),
                       validator: (v) {
                         if (v == null || _parseTime(v) == null) {
-                          return 'Use HH:MM';
+                          return 'Use 5:30 PM';
                         }
                         return null;
                       },
@@ -449,10 +598,7 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
               ],
               if (_kind == _EntryKind.spend) ...[
                 const SizedBox(height: 14),
-                Text(
-                  'Bucket',
-                  style: theme.textTheme.labelLarge,
-                ),
+                Text('Bucket', style: theme.textTheme.labelLarge),
                 const SizedBox(height: 6),
                 Row(
                   children: [
@@ -478,23 +624,36 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                 ),
                 if (filteredCategories.isNotEmpty) ...[
                   const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: filteredCategories
-                        .map(
-                          (cat) => FilterChip(
-                            label: Text(cat.name),
-                            selected: _selectedCategoryId == cat.id,
-                            onSelected: (selected) {
-                              setState(() {
-                                _selectedCategoryId = selected ? cat.id : null;
-                              });
-                            },
-                          ),
-                        )
-                        .toList(),
-                  ),
+                  if (_selectedBucket == 'need')
+                    CategoryGridSelector(
+                      categories: filteredCategories,
+                      selectedCategoryId: _selectedCategoryId,
+                      onSelected: (id) {
+                        setState(() {
+                          _selectedCategoryId = id;
+                        });
+                      },
+                    )
+                  else
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: filteredCategories
+                          .map(
+                            (cat) => FilterChip(
+                              label: Text(cat.name),
+                              selected: _selectedCategoryId == cat.id,
+                              onSelected: (selected) {
+                                setState(() {
+                                  _selectedCategoryId = selected
+                                      ? cat.id
+                                      : null;
+                                });
+                              },
+                            ),
+                          )
+                          .toList(),
+                    ),
                 ],
                 CheckboxListTile(
                   value: _savePayeeRule,
@@ -504,7 +663,8 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                       setState(() => _savePayeeRule = val ?? true),
                 ),
               ],
-              if (_kind == _EntryKind.income && filteredCategories.isNotEmpty) ...[
+              if (_kind == _EntryKind.income &&
+                  filteredCategories.isNotEmpty) ...[
                 const SizedBox(height: 14),
                 Text('Income Category', style: theme.textTheme.labelLarge),
                 const SizedBox(height: 8),
@@ -529,9 +689,7 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
               const SizedBox(height: 8),
               TextFormField(
                 controller: _noteController,
-                decoration: const InputDecoration(
-                  labelText: 'Note (optional)',
-                ),
+                decoration: const InputDecoration(labelText: 'Note (optional)'),
               ),
               const SizedBox(height: 16),
               FilledButton(
@@ -548,6 +706,8 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
                     : Text(
                         _kind == _EntryKind.salary
                             ? 'Log Salary & Start Cycle'
+                            : _kind == _EntryKind.transfer
+                            ? 'Save Transfer'
                             : 'Save Entry',
                       ),
               ),

@@ -162,3 +162,15 @@ py -3 -m py_compile kanakkan_model/app.py kanakkan_model/train.py kanakkan_model
 - `SUPABASE_PASSWORD`
 - `CFO_STORAGE_SECRET_KEY`
 - `CFO_MODEL_KEY`
+
+---
+
+## Feature Flags (`KANAKKAN_DELTA`)
+
+- **Flag:** `KANAKKAN_DELTA` (compile-time `--dart-define`, defaults to `false`).
+- **Enable incremental delta sync:**
+  ```powershell
+  flutter run --dart-define=KANAKKAN_DELTA=true
+  flutter build apk --release --dart-define=KANAKKAN_DELTA=true
+  ```
+- **Rollback:** Rebuild without `--dart-define=KANAKKAN_DELTA=true` (or pass `--dart-define=KANAKKAN_DELTA=false`) and complete one full pull. Keep `sync_rev` columns, `ledger_sync_clock`, and triggers in Supabase while any client still uses them.

@@ -7,6 +7,11 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 class ThemeModeNotifier extends Notifier<ThemeMode> {
+  bool _changed = false;
+  Future<void> _writes = Future.value();
+  ThemeMode _saved = ThemeMode.system;
+  int _version = 0;
+
   @override
   ThemeMode build() {
     _loadSavedTheme();
@@ -24,7 +29,8 @@ class ThemeModeNotifier extends Notifier<ThemeMode> {
       final file = await _themeFile();
       if (file == null || !await file.exists()) return;
       final value = (await file.readAsString()).trim();
-      state = switch (value) {
+      if (!ref.mounted || _changed) return;
+      state = _saved = switch (value) {
         'light' => ThemeMode.light,
         'dark' => ThemeMode.dark,
         _ => ThemeMode.system,
@@ -33,12 +39,21 @@ class ThemeModeNotifier extends Notifier<ThemeMode> {
   }
 
   Future<void> setThemeMode(ThemeMode mode) async {
+    _changed = true;
+    final ticket = ++_version;
     state = mode;
-    try {
+    final write = _writes.then((_) async {
       final file = await _themeFile();
-      if (file == null) return;
-      await file.writeAsString(mode.name);
-    } catch (_) {}
+      if (file != null) await file.writeAsString(mode.name, flush: true);
+      _saved = mode;
+    });
+    _writes = write.catchError((Object _) {});
+    try {
+      await write;
+    } catch (_) {
+      if (ref.mounted && ticket == _version) state = _saved;
+      rethrow;
+    }
   }
 }
 

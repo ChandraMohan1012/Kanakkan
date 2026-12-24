@@ -153,4 +153,173 @@ void main() {
 
     await db.close();
   });
+
+  test('getUnsyncedBundle includes referenced system categories and preserves orphaned refs', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final dao = LedgerDao(db);
+    await dao.completeOnboarding(
+      userName: 'Chandru',
+      cashBalancePaise: 50000,
+      banks: const [],
+    );
+
+    final initial = await dao.getUnsyncedBundle();
+    expect(initial.totalCount, 2); // No unused system categories inflated
+    final cashAcc = initial.accounts.single;
+
+    // Mark system categories as synced locally (simulating prior sync before FK migration)
+    await db
+        .update(db.categories)
+        .write(const CategoriesCompanion(isSynced: Value(true)));
+
+    // Add manual debit referencing system category 'cat_groceries'
+    await dao.addTransaction(
+      accountId: cashAcc.id,
+      type: 'debit',
+      amountPaise: 15000,
+      payee: 'Supermarket',
+      categoryId: 'cat_groceries',
+      bucket: 'need',
+      savePayeeRule: true,
+    );
+
+    final bundle = await dao.getUnsyncedBundle();
+    expect(bundle.missingCategoryIds, isEmpty);
+    expect(
+      bundle.categories.any((c) => c.id == 'cat_groceries' && c.isSystem),
+      isTrue,
+    );
+    expect(bundle.transactions.single.categoryId, 'cat_groceries');
+    expect(bundle.rules.single.categoryId, 'cat_groceries');
+
+    // Simulate an orphaned category reference without altering classification
+    await db.customStatement('PRAGMA foreign_keys = OFF');
+    await db
+        .into(db.transactions)
+        .insert(
+          TransactionsCompanion.insert(
+            id: 'txn_orphan_cat',
+            accountId: cashAcc.id,
+            type: 'debit',
+            amountPaise: 5000,
+            payee: 'Orphan Merchant',
+            categoryId: const Value('cat_deleted_or_missing'),
+            bucket: const Value('want'),
+            source: 'manual',
+            timestamp: DateTime(2026, 12, 19, 10, 0),
+          ),
+        );
+    await db.customStatement('PRAGMA foreign_keys = ON');
+
+    final orphanBundle = await dao.getUnsyncedBundle();
+    expect(orphanBundle.missingCategoryIds, ['cat_deleted_or_missing']);
+    final orphanTxn = orphanBundle.transactions.firstWhere(
+      (t) => t.id == 'txn_orphan_cat',
+    );
+    expect(orphanTxn.categoryId, 'cat_deleted_or_missing');
+    expect(orphanTxn.bucket, 'want');
+    expect(orphanTxn.isSynced, isFalse);
+
+    // Logout resets the catalog without scheduling writes for the next user.
+    await dao.clearLocalUserData();
+    final catsAfterLogout = await db.select(db.categories).get();
+    expect(catsAfterLogout, isNotEmpty);
+    expect(
+      catsAfterLogout.every((c) => c.isSystem && c.isSynced && !c.isDeleted),
+      isTrue,
+    );
+    expect((await dao.getUnsyncedBundle()).categories, isEmpty);
+  });
+
+  test('changing a referenced default clears rule links and logout restores the seed', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final dao = LedgerDao(db);
+    await dao.completeOnboarding(
+      userName: 'Chandru',
+      cashBalancePaise: 50000,
+      banks: const [],
+    );
+
+    final initial = await dao.getUnsyncedBundle();
+    expect(initial.totalCount, 2); // No unused system categories inflated
+    final cashAcc = initial.accounts.single;
+
+    // Mark system categories as synced locally (simulating prior sync before FK migration)
+    await db
+        .update(db.categories)
+        .write(const CategoriesCompanion(isSynced: Value(true)));
+
+    // Add manual debit referencing system category 'cat_groceries'
+    await dao.addTransaction(
+      accountId: cashAcc.id,
+      type: 'debit',
+      amountPaise: 15000,
+      payee: 'Supermarket',
+      categoryId: 'cat_groceries',
+      bucket: 'need',
+      savePayeeRule: true,
+    );
+
+    final bundle = await dao.getUnsyncedBundle();
+    expect(bundle.missingCategoryIds, isEmpty);
+    expect(
+      bundle.categories.any((c) => c.id == 'cat_groceries' && c.isSystem),
+      isTrue,
+    );
+    expect(bundle.transactions.single.categoryId, 'cat_groceries');
+    expect(bundle.rules.single.categoryId, 'cat_groceries');
+
+    // Simulate an orphaned category reference without altering classification
+    await db.customStatement('PRAGMA foreign_keys = OFF');
+    await db
+        .into(db.transactions)
+        .insert(
+          TransactionsCompanion.insert(
+            id: 'txn_orphan_cat',
+            accountId: cashAcc.id,
+            type: 'debit',
+            amountPaise: 5000,
+            payee: 'Orphan Merchant',
+            categoryId: const Value('cat_deleted_or_missing'),
+            bucket: const Value('want'),
+            source: 'manual',
+            timestamp: DateTime(2026, 12, 19, 10, 0),
+          ),
+        );
+    await db.customStatement('PRAGMA foreign_keys = ON');
+
+    final orphanBundle = await dao.getUnsyncedBundle();
+    expect(orphanBundle.missingCategoryIds, ['cat_deleted_or_missing']);
+    final orphanTxn = orphanBundle.transactions.firstWhere(
+      (t) => t.id == 'txn_orphan_cat',
+    );
+    expect(orphanTxn.categoryId, 'cat_deleted_or_missing');
+    expect(orphanTxn.bucket, 'want');
+    expect(orphanTxn.isSynced, isFalse);
+
+    final groceries = bundle.categories.singleWhere(
+      (c) => c.id == 'cat_groceries',
+    );
+    await dao.changeCategory(groceries, name: 'Private label', bucket: 'want');
+    final edited = await dao.getUnsyncedBundle();
+    expect(edited.rules.single.categoryId, isNull);
+    expect(edited.categories.single.name, 'Private label');
+    expect(edited.categories.single.isSynced, isFalse);
+    // Logout resets the catalog without scheduling writes for the next user.
+    await dao.clearLocalUserData();
+    final catsAfterLogout = await db.select(db.categories).get();
+    final restored = catsAfterLogout.singleWhere(
+      (c) => c.id == 'cat_groceries',
+    );
+    expect(restored.name, groceries.name);
+    expect(restored.bucket, groceries.bucket);
+    expect(catsAfterLogout, isNotEmpty);
+    expect(
+      catsAfterLogout.every((c) => c.isSystem && c.isSynced && !c.isDeleted),
+      isTrue,
+    );
+    expect((await dao.getUnsyncedBundle()).categories, isEmpty);
+  });
 }

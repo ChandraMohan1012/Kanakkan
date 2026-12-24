@@ -1,26 +1,38 @@
+import 'package:hugeicons/hugeicons.dart';
+import 'package:kanakkan/core/widgets/app_icon.dart';
+
+import '../../data/local/app_database.dart' show Category;
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../providers/ledger_providers.dart';
+import '../../providers/optimistic.dart';
 
 class ManageCategoriesScreen extends ConsumerWidget {
   const ManageCategoriesScreen({super.key});
 
   Future<void> _showAddCategoryDialog(
     BuildContext context,
-    WidgetRef ref,
-  ) async {
-    final nameCtrl = TextEditingController();
-    String bucket = 'need';
+    WidgetRef ref, [
+    Category? original,
+  ]) async {
+    final nameCtrl = TextEditingController(text: original?.name);
+    String bucket = original?.bucket ?? 'need';
 
     final saved = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('New Category'),
+          title: Text(original == null ? 'New Category' : 'Edit Category'),
+          scrollable: true,
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (original != null)
+                const Text(
+                  "Changing type affects future entries only. Existing transaction amounts and types stay unchanged.",
+                ),
               TextField(
                 controller: nameCtrl,
                 textCapitalization: TextCapitalization.words,
@@ -55,18 +67,28 @@ class ManageCategoriesScreen extends ConsumerWidget {
             ),
             FilledButton(
               onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Add'),
+              child: Text(original == null ? 'Add' : 'Save'),
             ),
           ],
         ),
       ),
     );
 
-    if (saved == true && nameCtrl.text.trim().isNotEmpty) {
-      await ref.read(ledgerDaoProvider).addCategory(
-            name: nameCtrl.text.trim(),
-            bucket: bucket,
-          );
+    if (saved == true && nameCtrl.text.trim().isNotEmpty && context.mounted) {
+      final name = nameCtrl.text.trim();
+      await previewSave(
+        context,
+        ref,
+        'category:$bucket:$name',
+        name,
+        () => original != null
+            ? ref
+                  .read(ledgerDaoProvider)
+                  .changeCategory(original, name: name, bucket: bucket)
+            : ref
+                  .read(ledgerDaoProvider)
+                  .addCategory(name: name, bucket: bucket),
+      );
     }
     nameCtrl.dispose();
   }
@@ -79,16 +101,73 @@ class ManageCategoriesScreen extends ConsumerWidget {
     final spendCats = categories.where((c) => c.bucket != 'income').toList();
     final incomeCats = categories.where((c) => c.bucket == 'income').toList();
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Manage Categories'),
+    Widget categoryRow(Category cat) => Card(
+      margin: const EdgeInsets.only(bottom: 6),
+      child: ListTile(
+        title: Text(cat.name),
+        subtitle: Text(cat.bucket.toUpperCase()),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IconButton(
+              tooltip: 'Edit',
+              icon: const AppIcon(HugeIcons.strokeRoundedPencilEdit01),
+              onPressed: () => _showAddCategoryDialog(context, ref, cat),
+            ),
+            IconButton(
+              tooltip: 'Delete',
+              icon: const AppIcon(HugeIcons.strokeRoundedDelete02),
+              onPressed: () async {
+                final confirmed = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: Text('Delete ${cat.name}?'),
+                    content: const Text(
+                      'Existing transactions will be kept. Linked payee rules will lose this category.',
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: const Text('Cancel'),
+                      ),
+                      FilledButton(
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: const Text('Delete'),
+                      ),
+                    ],
+                  ),
+                );
+                if (confirmed == true && context.mounted) {
+                  await previewSave(
+                    context,
+                    ref,
+                    'category:${cat.id}',
+                    cat.name,
+                    () => ref
+                        .read(ledgerDaoProvider)
+                        .changeCategory(
+                          cat,
+                          name: cat.name,
+                          bucket: cat.bucket,
+                          remove: true,
+                        ),
+                  );
+                }
+              },
+            ),
+          ],
+        ),
       ),
+    );
+    return Scaffold(
+      appBar: AppBar(title: const Text('Manage Categories')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          const PendingRows('category:'),
           FilledButton.tonalIcon(
             onPressed: () => _showAddCategoryDialog(context, ref),
-            icon: const Icon(Icons.add_rounded),
+            icon: const AppIcon(HugeIcons.strokeRoundedAdd01),
             label: const Text('Add Custom Spend or Income Category'),
           ),
           const SizedBox(height: 20),
@@ -99,23 +178,7 @@ class ManageCategoriesScreen extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 8),
-          ...spendCats.map(
-            (cat) => Card(
-              margin: const EdgeInsets.only(bottom: 6),
-              child: ListTile(
-                title: Text(cat.name),
-                subtitle: Text(cat.bucket.toUpperCase()),
-                trailing: cat.isSystem
-                    ? const Icon(Icons.lock_outline_rounded, size: 18)
-                    : IconButton(
-                        icon: const Icon(Icons.delete_outline_rounded),
-                        onPressed: () => ref
-                            .read(ledgerDaoProvider)
-                            .deleteCategory(cat.id),
-                      ),
-              ),
-            ),
-          ),
+          ...spendCats.map(categoryRow),
           const SizedBox(height: 20),
           Text(
             'Income Categories (${incomeCats.length})',
@@ -124,23 +187,7 @@ class ManageCategoriesScreen extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 8),
-          ...incomeCats.map(
-            (cat) => Card(
-              margin: const EdgeInsets.only(bottom: 6),
-              child: ListTile(
-                title: Text(cat.name),
-                subtitle: const Text('INCOME'),
-                trailing: cat.isSystem
-                    ? const Icon(Icons.lock_outline_rounded, size: 18)
-                    : IconButton(
-                        icon: const Icon(Icons.delete_outline_rounded),
-                        onPressed: () => ref
-                            .read(ledgerDaoProvider)
-                            .deleteCategory(cat.id),
-                      ),
-              ),
-            ),
-          ),
+          ...incomeCats.map(categoryRow),
         ],
       ),
     );

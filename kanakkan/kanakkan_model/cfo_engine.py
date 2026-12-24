@@ -6,9 +6,14 @@ month rounding. Calculations are illustrative math only, not financial advice.
 
 from __future__ import annotations
 
+import logging
 import math
+import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
+
+logger = logging.getLogger("kanakkan.cfo")
 
 
 @dataclass
@@ -121,6 +126,15 @@ def future_value_sip(
     initial_amount: float = 0.0,
 ) -> float:
     """End-of-month compounding future value."""
+    for name, val in (
+        ("monthly_deposit", monthly_deposit),
+        ("annual_return_pct", annual_return_pct),
+        ("initial_amount", initial_amount),
+    ):
+        if not math.isfinite(val) or val < 0:
+            raise ValueError(f"{name} must be a finite non-negative number")
+    if not isinstance(years, int) or years < 1:
+        raise ValueError("years must be a positive integer")
     months = years * 12
     r = (annual_return_pct / 100.0) / 12.0
     if r <= 0:
@@ -137,6 +151,16 @@ def forecast_wealth_comparison(
     custom_sip_pct: float = 12.0,
 ) -> dict[str, Any]:
     """Compares Bank (3%), FD/RD (7%), Gold (10%), and Equity SIP (editable) with range."""
+    for name, val in (
+        ("monthly_saving", monthly_saving),
+        ("initial_amount", initial_amount),
+        ("custom_sip_pct", custom_sip_pct),
+    ):
+        if not math.isfinite(val) or val < 0:
+            raise ValueError(f"{name} must be a finite non-negative number")
+    if not isinstance(years, int) or years < 1:
+        raise ValueError("years must be a positive integer")
+
     total_invested = round(initial_amount + monthly_saving * years * 12, 2)
     benchmarks = [
         {"name": "Bank Savings (Idle)", "rate_pct": 3.0},
@@ -169,42 +193,128 @@ def forecast_wealth_comparison(
     return {
         "years": years,
         "monthly_saving": round(monthly_saving, 2),
+        "initial_amount": round(initial_amount, 2),
         "total_invested": total_invested,
         "benchmarks": results,
         "disclaimer": "Illustrative math based on assumed returns, not financial advice.",
     }
 
 
-def fetch_live_benchmarks(available_rupees: float = 10000.0) -> dict[str, Any]:
+def _extract_valid_close(hist: Any) -> tuple[float, str | None] | None:
+    if hist is None or getattr(hist, "empty", True) or "Close" not in hist:
+        return None
+    closes = hist["Close"].dropna()
+    if closes.empty:
+        return None
+    for idx in range(len(closes) - 1, -1, -1):
+        val = float(closes.iloc[idx])
+        if math.isfinite(val) and val > 0:
+            ts = closes.index[idx]
+            ts_iso = ts.isoformat() if hasattr(ts, "isoformat") else str(ts)
+            return val, ts_iso
+    return None
+
+
+def fetch_live_benchmarks(
+    available_rupees: float = 10000.0,
+    *,
+    max_retries: int = 2,
+    timeout_sec: float = 5.0,
+) -> dict[str, Any]:
     """Fetches indicative NSE ETF prices via yfinance (free, no API key)."""
+    if not math.isfinite(available_rupees) or available_rupees < 0:
+        available_rupees = 0.0
+
     symbols = {
         "NIFTYBEES.NS": "Nifty 50 ETF (Nippon)",
         "GOLDBEES.NS": "Gold ETF (Nippon)",
     }
     quotes: list[dict[str, Any]] = []
+    fetched_at = datetime.now(timezone.utc).isoformat()
+
     try:
         import yfinance as yf  # type: ignore
+    except Exception as exc:
+        logger.warning("yfinance import failed: %s", exc)
+        return {
+            "status": "unavailable",
+            "fetched_at": fetched_at,
+            "available_inr": round(available_rupees, 2),
+            "quotes": [
+                {
+                    "symbol": sym,
+                    "label": label,
+                    "status": "unavailable",
+                    "price_inr": None,
+                    "indicative_units": None,
+                    "quote_timestamp": None,
+                    "error": "Market data client unavailable",
+                }
+                for sym, label in symbols.items()
+            ],
+            "disclaimer": "Market prices are indicative reference only, not stock advice.",
+        }
 
-        for sym, label in symbols.items():
-            try:
-                hist = yf.Ticker(sym).history(period="5d")
-                if not hist.empty:
-                    price = float(hist["Close"].iloc[-1])
-                    units = math.floor(available_rupees / price) if price > 0 else 0
-                    quotes.append(
-                        {
+    ok_count = 0
+    for sym, label in symbols.items():
+        quote_data: dict[str, Any] | None = None
+        last_error: str | None = None
+        for attempt in range(max_retries + 1):
+            for period in ("5d", "1mo"):
+                try:
+                    hist = yf.Ticker(sym).history(period=period, timeout=timeout_sec)
+                    extracted = _extract_valid_close(hist)
+                    if extracted is not None:
+                        price, ts_iso = extracted
+                        units = math.floor(available_rupees / price)
+                        quote_data = {
                             "symbol": sym,
                             "label": label,
+                            "status": "ok",
                             "price_inr": round(price, 2),
                             "indicative_units": units,
+                            "quote_timestamp": ts_iso,
                         }
+                        break
+                    last_error = "Market data unavailable"
+                except Exception as exc:
+                    last_error = f"{type(exc).__name__}: {exc}"
+                    logger.warning(
+                        "yfinance fetch failed for %s (period=%s, attempt=%d): %s",
+                        sym,
+                        period,
+                        attempt + 1,
+                        last_error,
                     )
-            except Exception:
-                continue
-    except Exception:
-        pass
+            if quote_data is not None:
+                break
+            if attempt < max_retries:
+                time.sleep(0.25 * (attempt + 1))
 
+        if quote_data is not None:
+            ok_count += 1
+            quotes.append(quote_data)
+        else:
+            quotes.append(
+                {
+                    "symbol": sym,
+                    "label": label,
+                    "status": "unavailable",
+                    "price_inr": None,
+                    "indicative_units": None,
+                    "quote_timestamp": None,
+                    "error": last_error or "Market data unavailable",
+                }
+            )
+
+    overall_status = (
+        "ok"
+        if ok_count == len(symbols)
+        else ("partial" if ok_count > 0 else "unavailable")
+    )
     return {
+        "status": overall_status,
+        "fetched_at": fetched_at,
         "available_inr": round(available_rupees, 2),
         "quotes": quotes,
         "disclaimer": "Market prices are indicative reference only, not stock advice.",

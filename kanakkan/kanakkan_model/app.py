@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import threading
 import time
@@ -13,7 +14,7 @@ import model_store
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from supabase_loader import refresh_session
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 from cfo_engine import (
     fetch_live_benchmarks,
@@ -21,9 +22,18 @@ from cfo_engine import (
     forecast_wealth_comparison,
 )
 from supabase_loader import authenticate_user, fetch_real_user_snapshot
-from train import build_feature_text, train_and_verify
+from train import _is_balance_adjustment, _is_own_transfer, build_feature_text, ensure_model, train_and_verify
 
 app = FastAPI(title="Kanakkan CFO", version="1.0.0")
+MAX_REQUEST_BYTES = 65536
+
+
+@app.middleware("http")
+async def _limit_body_size(request: Request, call_next):
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit() and int(content_length) > MAX_REQUEST_BYTES:
+        return JSONResponse(status_code=413, content={"detail": "Request payload too large."})
+    return await call_next(request)
 
 
 class AuthPayload(BaseModel):
@@ -32,13 +42,30 @@ class AuthPayload(BaseModel):
 
 
 class PredictPayload(BaseModel):
-    payee: str
-    amount_inr: float
-    hour: int = 12
+    payee: str = Field(..., min_length=1, max_length=120)
+    amount_inr: float = Field(..., gt=0, allow_inf_nan=False)
+    hour: int = Field(default=12, ge=0, le=23)
     is_weekend: bool = False
-    upi_vpa: str | None = None
+    upi_vpa: str | None = Field(default=None, max_length=160)
     email: str | None = None
     password: str | None = None
+
+    @field_validator("payee")
+    @classmethod
+    def _validate_payee(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Please enter a payee name.")
+        if len(cleaned) > 120:
+            raise ValueError("Payee name must be 120 characters or fewer.")
+        return cleaned
+
+    @field_validator("amount_inr")
+    @classmethod
+    def _validate_amount(cls, value: float) -> float:
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError("Please enter an amount greater than zero.")
+        return value
 
 
 class GoalPayload(BaseModel):
@@ -52,11 +79,11 @@ class GoalPayload(BaseModel):
 
 
 class WealthPayload(BaseModel):
-    monthly_saving: float = 5000
-    years: int = 5
-    initial_amount: float = 0
-    custom_sip_pct: float = 12.0
-    available_for_units: float = 10000.0
+    monthly_saving: float = Field(default=5000, ge=0)
+    years: int = Field(default=5, ge=1, le=50)
+    initial_amount: float = Field(default=0, ge=0)
+    custom_sip_pct: float = Field(default=12.0, ge=0, le=100)
+    available_for_units: float = Field(default=10000.0, ge=0)
 
 
 _RATE_LOCK = threading.Lock()
@@ -109,6 +136,19 @@ def _require_auth_inputs(
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "service": "kanakkan-cfo"}
+
+
+@app.delete("/api/account/artifacts")
+def delete_account_artifacts(
+    authorization: str | None = Header(default=None),
+) -> dict[str, str]:
+    bearer = _extract_bearer(authorization)
+    if not bearer:
+        raise HTTPException(status_code=401, detail="Authorization Bearer JWT required.")
+    snapshot = fetch_real_user_snapshot(bearer_token=bearer)
+    _check_rate_limit("delete_artifacts", snapshot.user_id, max_calls=5)
+    model_store.delete_user_artifacts(snapshot.user_id)
+    return {"status": "deleted"}
 
 
 class RefreshPayload(BaseModel):
@@ -172,6 +212,24 @@ def get_scorecard(
     return card or {"status": "not_trained", "rows": [], "accuracy_pct": None}
 
 
+@app.post("/api/model/ensure")
+def api_ensure_model(
+    request: Request,
+    payload: AuthPayload | None = None,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _check_rate_limit("ensure", request.client.host if request.client else "anon", 30)
+    bearer, email, password = _require_auth_inputs(payload, authorization)
+    try:
+        return ensure_model(email=email, password=password, bearer_token=bearer)
+    except model_store.StorageError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/train")
 def api_train(
     request: Request,
@@ -181,9 +239,11 @@ def api_train(
     _check_rate_limit("train", request.client.host if request.client else "anon", 10)
     bearer, email, password = _require_auth_inputs(payload, authorization)
     try:
-        return train_and_verify(email=email, password=password, bearer_token=bearer)
+        return train_and_verify(
+            email=email, password=password, bearer_token=bearer, force=True
+        )
     except model_store.StorageError as exc:
-        raise HTTPException(status_code=503, detail="Cannot save model.") from exc
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     except Exception as exc:
@@ -207,10 +267,11 @@ def api_snapshot(
         cycle = active_cycles[0] if active_cycles else (snap.salary_cycles[0] if snap.salary_cycles else None)
         salary_inr = round(int(cycle["salary_amount_paise"]) / 100.0, 2) if cycle else 0.0
         goal_inr = round(int(cycle["savings_goal_paise"]) / 100.0, 2) if cycle else 0.0
+        visible_txns = [t for t in snap.transactions if not _is_balance_adjustment(t) and not _is_own_transfer(t)]
         saving_txns_inr = round(
             sum(
                 int(t.get("amount_paise", 0))
-                for t in snap.transactions
+                for t in visible_txns
                 if t.get("type") == "debit" and t.get("bucket") == "saving"
             )
             / 100.0,
@@ -221,7 +282,7 @@ def api_snapshot(
         )
         bank_inr = round(total_balance_inr - cash_inr, 2)
         bucket_totals = {"need": 0.0, "want": 0.0, "saving": 0.0}
-        for t in snap.transactions:
+        for t in visible_txns:
             if t.get("type") == "debit":
                 b = str(t.get("bucket") or "")
                 if b in bucket_totals:
@@ -237,12 +298,12 @@ def api_snapshot(
                 "source": t.get("source") or "manual",
                 "timestamp": t.get("timestamp") or "",
             }
-            for t in snap.transactions[:10]
+            for t in visible_txns[:10]
         ]
         return {
             "email": snap.email,
             "accounts_count": len(snap.accounts),
-            "transactions_count": len(snap.transactions),
+            "transactions_count": len(visible_txns),
             "total_balance_inr": total_balance_inr,
             "cash_balance_inr": cash_inr,
             "bank_balance_inr": bank_inr,
@@ -413,7 +474,8 @@ def api_monitor(
     # 3. Data-based feature activity (free signal from existing tables)
     src_counts: dict[str, int] = {}
     untagged_debits = 0
-    for t in snap.transactions:
+    non_adj_txns = [t for t in snap.transactions if not _is_balance_adjustment(t) and not _is_own_transfer(t)]
+    for t in non_adj_txns:
         src = str(t.get("source") or "unknown")
         src_counts[src] = src_counts.get(src, 0) + 1
         if t.get("type") == "debit" and not t.get("bucket"):
@@ -422,7 +484,7 @@ def api_monitor(
     # Possible duplicate scan (same amount + payee within 5 mins)
     possible_dups: list[dict[str, Any]] = []
     sorted_txns = sorted(
-        snap.transactions, key=lambda x: str(x.get("timestamp") or ""), reverse=True
+        non_adj_txns, key=lambda x: str(x.get("timestamp") or ""), reverse=True
     )
     for i in range(len(sorted_txns) - 1):
         a, b = sorted_txns[i], sorted_txns[i + 1]
@@ -878,7 +940,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             <input id="pHour" type="number" value="16" min="0" max="23" />
           </div>
           <div>
-            <button onclick="testPredict()">Predict</button>
+            <button id="predictBtn" onclick="testPredict()">Predict</button>
           </div>
         </div>
       </div>
@@ -887,7 +949,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         <div class="card">
           <div class="row" style="justify-content:space-between;align-items:center;">
             <h3>Verification Scorecard</h3>
-            <span id="scoreSummary" class="muted">Click "Sync & Train Real Data" to evaluate on your real Supabase transactions.</span>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <span id="scoreSummary" class="muted">Click "Login &amp; Sync" to load or train on your real Supabase transactions.</span>
+              <button class="ghost" style="padding:6px 12px;font-size:12px;" onclick="forceRetrain()">↻ Retrain</button>
+            </div>
           </div>
           <div class="chips">
             <button class="chip active" onclick="setScoreFilter('all', this)">All</button>
@@ -1048,7 +1113,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     document.getElementById('kpiF1').textContent = d.macro_f1_pct != null ? d.macro_f1_pct + '%' : '—';
     document.getElementById('kpiTagged').textContent = String(d.tagged_debits_count);
     document.getElementById('kpiMiss').textContent = String(d.tested_count - d.matched_count);
-    sum.innerHTML = markup`${d.matched_count}/${d.tested_count} matched • ${d.evaluation_method}`;
+    const stateLabel = d.model_reused ? 'Reused saved model' : 'Trained on real data';
+    const trainedLabel = d.trained_at ? fmtTs(d.trained_at) : 'Unknown';
+    sum.innerHTML = markup`${stateLabel} (${trainedLabel}) • ${d.matched_count}/${d.tested_count} matched • ${d.evaluation_method}`;
     tbl.classList.remove('hidden');
     const rows = d.rows.filter(r => {
       if (activeScoreFilter === 'errors') return !r.match;
@@ -1110,40 +1177,53 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   async function syncAndTrain() {
     const st = document.getElementById('syncStatus');
     const lst = document.getElementById('loginStatus');
-    st.textContent = 'Signing in & training on real data...';
-    lst.textContent = 'Signing in & training on real data...';
+    st.textContent = 'Signing in & syncing real data...';
+    lst.textContent = 'Signing in & syncing real data...';
     try {
       if (pendingAuth) await pendingAuth;
       if (creds().email || (session && document.getElementById('email').value.trim().toLowerCase() !== session.email && !hasEnv)) session = null;
       await ensureAuth();
       const [trRes, snRes] = await Promise.all([
-        authFetch('/api/train', { method:'POST', body: JSON.stringify({}) }),
+        authFetch('/api/model/ensure', { method:'POST', body: JSON.stringify({}) }),
         authFetch('/api/snapshot', { method:'POST', body: JSON.stringify({}) })
       ]);
       const tr = await trRes.json();
       const sn = await snRes.json();
-      if (!trRes.ok) throw new Error(tr.detail || 'Train failed');
+      if (!trRes.ok) throw new Error(tr.detail || 'Model check failed');
+      if (!snRes.ok) throw new Error(sn.detail || 'Snapshot sync failed');
       renderScorecard(tr);
-      if (snRes.ok) {
-        document.getElementById('sideEmail').textContent = sn.email;
-        document.getElementById('sideBal').textContent = '₹' + sn.total_balance_inr.toLocaleString('en-IN');
-        document.getElementById('sideGoal').textContent = `Goal: ₹${sn.savings_goal_inr} • ${sn.transactions_count} txns`;
-        st.textContent = `Synced ${sn.transactions_count} real transactions`;
-        renderHome(sn);
-        document.getElementById('loginScreen').classList.add('hidden');
-        document.getElementById('appShell').classList.remove('hidden');
-        switchTab(0);
-        if (sn.savings_goal_inr > 0) {
-          document.getElementById('gMonthly').value = sn.savings_goal_inr;
-          document.getElementById('wMonthly').value = sn.savings_goal_inr;
-        }
-        if (sn.allocated_saving_inr > 0) document.getElementById('gSaved').value = sn.allocated_saving_inr;
-        if (sn.total_balance_inr > 0) document.getElementById('wAvail').value = sn.total_balance_inr;
+      document.getElementById('sideEmail').textContent = sn.email;
+      document.getElementById('sideBal').textContent = '₹' + sn.total_balance_inr.toLocaleString('en-IN');
+      document.getElementById('sideGoal').textContent = `Goal: ₹${sn.savings_goal_inr} • ${sn.transactions_count} txns`;
+      const modelState = tr.model_reused ? 'Model reused' : 'Model trained';
+      st.textContent = `Synced ${sn.transactions_count} txns • ${modelState} (${fmtTs(tr.trained_at)})`;
+      renderHome(sn);
+      document.getElementById('loginScreen').classList.add('hidden');
+      document.getElementById('appShell').classList.remove('hidden');
+      switchTab(0);
+      if (sn.savings_goal_inr > 0) {
+        document.getElementById('gMonthly').value = sn.savings_goal_inr;
+        document.getElementById('wMonthly').value = sn.savings_goal_inr;
       }
+      if (sn.allocated_saving_inr > 0) document.getElementById('gSaved').value = sn.allocated_saving_inr;
+      if (sn.total_balance_inr > 0) document.getElementById('wAvail').value = sn.total_balance_inr;
       loadMonitor();
     } catch (e) {
       st.textContent = 'Error: ' + e.message;
       lst.textContent = 'Error: ' + e.message;
+    }
+  }
+  async function forceRetrain() {
+    const st = document.getElementById('syncStatus');
+    st.textContent = 'Retraining model on real data...';
+    try {
+      const trRes = await authFetch('/api/train', { method:'POST', body: JSON.stringify({}) });
+      const tr = await trRes.json();
+      if (!trRes.ok) throw new Error(tr.detail || 'Train failed');
+      renderScorecard(tr);
+      st.textContent = `Model trained (${fmtTs(tr.trained_at)})`;
+    } catch (e) {
+      st.textContent = 'Error: ' + e.message;
     }
   }
   function renderHome(sn) {
@@ -1177,24 +1257,143 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     }
     document.getElementById('homeRecentList').innerHTML = html || '<div class="muted">No transactions synced yet.</div>';
   }
+  const _FIELD_ERROR_MESSAGES = {
+    payee: 'Please enter a payee name.',
+    amount_inr: 'Please enter an amount greater than zero.',
+    hour: 'Please enter an hour between 0 and 23.',
+    monthly_saving: 'Please enter a monthly saving amount of 0 or more.',
+    years: 'Please enter a duration between 1 and 50 years.',
+    initial_amount: 'Please enter a lump sum amount of 0 or more.',
+    custom_sip_pct: 'Please enter a SIP return between 0% and 100%.',
+    available_for_units: 'Please enter a valid amount of 0 or more.'
+  };
+  function setBadMessage(el, message) {
+    if (!el) return;
+    if (typeof document.createElement === 'function' && typeof el.replaceChildren === 'function') {
+      const span = document.createElement('span');
+      span.className = 'bad';
+      span.textContent = message;
+      el.replaceChildren(span);
+      return;
+    }
+    el.innerHTML = markup`<span class="bad">${message}</span>`;
+  }
+  function _formatValidationItem(err) {
+    if (typeof err === 'string') return err.trim();
+    if (!err || typeof err !== 'object') return '';
+    if (Array.isArray(err.loc)) {
+      for (let i = err.loc.length - 1; i >= 0; i--) {
+        const part = err.loc[i];
+        if (typeof part === 'string' && _FIELD_ERROR_MESSAGES[part]) {
+          return _FIELD_ERROR_MESSAGES[part];
+        }
+      }
+    }
+    if (typeof err.msg === 'string' && err.msg.trim()) {
+      return err.msg.trim().replace(/^Value error,\\s*/i, '');
+    }
+    return '';
+  }
+  function formatApiError(payload, fallback = 'Request failed. Please check your input and try again.') {
+    if (typeof payload === 'string') return payload.trim() || fallback;
+    if (!payload || typeof payload !== 'object') return fallback;
+    const detail = payload.detail !== undefined ? payload.detail : (payload.message !== undefined ? payload.message : payload);
+    if (typeof detail === 'string') return detail.trim() || fallback;
+    if (Array.isArray(detail)) {
+      const seen = new Set();
+      const msgs = [];
+      for (const item of detail) {
+        const formatted = _formatValidationItem(item);
+        if (formatted && !seen.has(formatted)) {
+          seen.add(formatted);
+          msgs.push(formatted);
+        }
+      }
+      return msgs.length ? msgs.join(' ') : fallback;
+    }
+    if (detail && typeof detail === 'object') {
+      const single = _formatValidationItem(detail);
+      if (single) return single;
+    }
+    return fallback;
+  }
+  async function readErrorResponse(res, fallback = 'Request failed. Please try again.') {
+    try {
+      const text = typeof res.text === 'function' ? await res.text() : '';
+      if (text) {
+        try {
+          return formatApiError(JSON.parse(text), fallback);
+        } catch (_) {
+          return fallback;
+        }
+      }
+      if (typeof res.json === 'function') {
+        return formatApiError(await res.json(), fallback);
+      }
+    } catch (_) {}
+    return fallback;
+  }
   async function testPredict() {
     const out = document.getElementById('predResult');
-    try { await ensureAuth(); } catch (e) { out.innerHTML = markup`<span class="bad">${e.message}</span>`; return; }
-    const res = await authFetch('/api/predict', {
-      method:'POST',
-      body: JSON.stringify({
-        payee: document.getElementById('pPayee').value,
-        amount_inr: Number(document.getElementById('pAmt').value || 0),
-        hour: Number(document.getElementById('pHour').value || 12)
-      })
-    });
-    const d = await res.json();
-    if (!res.ok) { out.innerHTML = markup`<span class="bad">${d.detail}</span>`; return; }
-    const probs = Object.entries(d.probabilities || {})
-      .sort((a, b) => b[1] - a[1])
-      .map(([k, v]) => `${k.toUpperCase()} ${v}%`)
-      .join(' • ');
-    out.innerHTML = markup`<span class="pill">Predicted: ${d.predicted_bucket.toUpperCase()} (${d.confidence_pct}%)</span><div style="margin-top:8px;font-size:12.5px;color:#CCFBF1;">${probs}</div>`;
+    const btn = document.getElementById('predictBtn');
+    out.textContent = '';
+
+    const payee = String(document.getElementById('pPayee').value ?? '').trim();
+    const rawAmt = String(document.getElementById('pAmt').value ?? '').trim();
+    const rawHour = String(document.getElementById('pHour').value ?? '').trim();
+
+    if (!payee) {
+      setBadMessage(out, 'Please enter a payee name.');
+      return;
+    }
+    const amountInr = Number(rawAmt);
+    if (!rawAmt || !Number.isFinite(amountInr) || amountInr <= 0) {
+      setBadMessage(out, 'Please enter an amount greater than zero.');
+      return;
+    }
+    const hour = Number(rawHour);
+    if (!rawHour || !Number.isInteger(hour) || hour < 0 || hour > 23) {
+      setBadMessage(out, 'Please enter an hour between 0 and 23.');
+      return;
+    }
+
+    if (btn) btn.disabled = true;
+    out.textContent = 'Predicting...';
+    try {
+      await ensureAuth();
+      const res = await authFetch('/api/predict', {
+        method:'POST',
+        body: JSON.stringify({
+          payee,
+          amount_inr: amountInr,
+          hour
+        })
+      });
+      if (!res.ok) {
+        const errMsg = await readErrorResponse(res, 'Could not predict category. Please try again.');
+        setBadMessage(out, errMsg);
+        return;
+      }
+      let d;
+      try {
+        d = await res.json();
+      } catch (_) {
+        setBadMessage(out, 'Received an unexpected response from the server.');
+        return;
+      }
+      const probs = Object.entries(d.probabilities || {})
+        .sort((a, b) => b[1] - a[1])
+        .map(([k, v]) => `${k.toUpperCase()} ${v}%`)
+        .join(' • ');
+      out.innerHTML = markup`<span class="pill">Predicted: ${d.predicted_bucket.toUpperCase()} (${d.confidence_pct}%)</span><div style="margin-top:8px;font-size:12.5px;color:#CCFBF1;">${probs}</div>`;
+    } catch (e) {
+      const msg = (e && typeof e.message === 'string' && e.message.trim() && !/fetch|network|json|unexpected/i.test(e.message))
+        ? e.message.trim()
+        : 'Unable to reach prediction service. Please try again.';
+      setBadMessage(out, msg);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
   async function runGoal() {
     const res = await fetch('/api/forecast/goal', {
@@ -1217,28 +1416,44 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       <div class="muted" style="margin-top:6px;">${d.disclaimer}</div>`;
   }
   async function runWealth() {
+    const lumpSum = Number(document.getElementById('wAvail').value);
     const res = await fetch('/api/forecast/wealth', {
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({
         monthly_saving: Number(document.getElementById('wMonthly').value),
         years: Number(document.getElementById('wYears').value),
+        initial_amount: lumpSum,
         custom_sip_pct: Number(document.getElementById('wSip').value),
-        available_for_units: Number(document.getElementById('wAvail').value)
+        available_for_units: lumpSum
       })
     });
+    if (!res.ok) {
+      setBadMessage(document.getElementById('wealthOut'), await readErrorResponse(res, 'Invalid wealth projection inputs.'));
+      return;
+    }
     const d = await res.json();
-    let html = markup`<table><thead><tr><th>Benchmark</th><th>Rate</th><th>Projected</th><th>Low–High Range</th></tr></thead><tbody>`;
+    let html = markup`<div class="muted" style="margin-bottom:8px;">Total Invested (Lump Sum + SIP): <b>₹${d.wealth.total_invested.toLocaleString('en-IN')}</b></div>`;
+    html += markup`<table><thead><tr><th>Benchmark</th><th>Rate</th><th>Projected</th><th>Projected Gain</th><th>Low–High Range</th></tr></thead><tbody>`;
     for (const b of d.wealth.benchmarks) {
-      html += markup`<tr><td>${b.name}</td><td>${b.rate_pct}%</td><td><b>₹${b.projected_value.toLocaleString('en-IN')}</b></td><td class="muted">₹${b.low_estimate.toLocaleString('en-IN')} – ₹${b.high_estimate.toLocaleString('en-IN')}</td></tr>`;
+      html += markup`<tr><td>${b.name}</td><td>${b.rate_pct}%</td><td><b>₹${b.projected_value.toLocaleString('en-IN')}</b></td><td class="ok">+₹${b.gain.toLocaleString('en-IN')}</td><td class="muted">₹${b.low_estimate.toLocaleString('en-IN')} – ₹${b.high_estimate.toLocaleString('en-IN')}</td></tr>`;
     }
     html += markup`</tbody></table><div class="muted" style="margin-top:6px;">${d.wealth.disclaimer}</div>`;
-    if (d.live_benchmarks.quotes.length) {
-      html += markup`<div style="margin-top:12px;"><b>Live Indicative Market Units for ₹${d.live_benchmarks.available_inr}:</b></div>`;
-      for (const q of d.live_benchmarks.quotes) {
-        html += markup`<div class="muted">• ${q.label} (${q.symbol}): ₹${q.price_inr} → ~<b>${q.indicative_units} units</b></div>`;
+    const lb = d.live_benchmarks || {};
+    const quotes = lb.quotes || [];
+    html += markup`<div style="margin-top:12px;"><b>Live Indicative Market Units for ₹${lb.available_inr ?? 0}:</b> <span class="muted">(${lb.status || 'unavailable'})</span></div>`;
+    if (quotes.length) {
+      for (const q of quotes) {
+        if (q.status === 'ok' && q.price_inr !== null && Number.isFinite(q.price_inr)) {
+          const tsLabel = q.quote_timestamp ? ` • as of ${fmtTs(q.quote_timestamp)}` : '';
+          html += markup`<div class="muted">• ${q.label} (${q.symbol}): ₹${q.price_inr} → ~<b>${q.indicative_units} units</b>${tsLabel}</div>`;
+        } else {
+          html += markup`<div class="muted">• ${q.label} (${q.symbol}): <b>Market data unavailable</b></div>`;
+        }
       }
-      html += markup`<div class="muted">${d.live_benchmarks.disclaimer}</div>`;
+    } else {
+      html += markup`<div class="muted">Market data unavailable</div>`;
     }
+    html += markup`<div class="muted">${lb.disclaimer || ''}</div>`;
     document.getElementById('wealthOut').innerHTML = html;
   }
   function fmtTs(ts) {
@@ -1254,11 +1469,11 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     const res = await authFetch('/api/monitor', {
       method: 'POST', body: JSON.stringify({})
     });
-    const d = await res.json();
     if (!res.ok) {
-      document.getElementById('monSyncMeta').innerHTML = markup`<span class="bad">${d.detail || 'Monitor error'}</span>`;
+      setBadMessage(document.getElementById('monSyncMeta'), await readErrorResponse(res, 'Monitor error.'));
       return;
     }
+    const d = await res.json();
     document.getElementById('monSyncMeta').innerHTML = markup`Last synced: <b>${fmtTs(d.last_synced_at)}</b> • <span class="muted">${d.audit.stale_note}</span>`;
     const h = d.capture_health;
     const parsePct = h.parse_success_pct !== null ? `${h.parse_success_pct}% (${h.parsed_count}/${h.parsed_count + h.unreadable_count})` : 'N/A (0/0)';

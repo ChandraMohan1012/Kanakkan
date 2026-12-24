@@ -106,6 +106,7 @@ class UpiNotificationListener : NotificationListenerService() {
         val pkg = sbn.packageName ?: return
         if (!supportedPackages.contains(pkg)) return
 
+        if ((sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
         val extras = sbn.notification?.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
