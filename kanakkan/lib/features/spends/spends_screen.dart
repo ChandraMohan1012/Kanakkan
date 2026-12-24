@@ -176,13 +176,17 @@ class _SpendsScreenState extends ConsumerState<SpendsScreen> {
                     ),
                   )
                 : ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 96),
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
                     itemCount: filtered.length,
                     itemBuilder: (context, index) {
                       final txn = filtered[index];
                       return Card(
                         margin: const EdgeInsets.only(bottom: 8),
                         child: ListTile(
+                          // Keep the final payee beside the floating Add button.
+                          contentPadding: index == filtered.length - 1
+                              ? const EdgeInsetsDirectional.only(start: 64, end: 16)
+                              : null,
                           onTap: () => TagTransactionSheet.show(context, txn),
                           title: Text(
                             isOwnMove(txn) ? transferLabel(txn) : txn.payee,

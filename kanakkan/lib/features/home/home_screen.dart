@@ -150,7 +150,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         children: [
           Expanded(
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 96),
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
               children: [
                 LedgerPanel(
                   child: Column(
@@ -489,8 +489,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           if (i > 0)
                             const Divider(height: 1, indent: 14, endIndent: 14),
                           ListTile(
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12,
+                            // Leave only a horizontal gap for the floating button.
+                            contentPadding: EdgeInsetsDirectional.only(
+                              start: i == recentTxns.length - 1 ? 64 : 12,
+                              end: 12,
                             ),
                             visualDensity: const VisualDensity(vertical: -4),
                             leading: AppIcon(
