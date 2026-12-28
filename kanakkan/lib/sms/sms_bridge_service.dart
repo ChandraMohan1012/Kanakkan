@@ -356,7 +356,7 @@ class SmsBridgeService {
         ? sms.timestamp.millisecondsSinceEpoch >= start
         : age <= const Duration(minutes: 5);
     if (age.isNegative || !eligible ||
-        txn.timestamp != sms.timestamp || txn.upiRef == null ||
+        !txn.timestamp.isAtSameMomentAs(sms.timestamp) || txn.upiRef == null ||
         txn.last4 == null || txn.balancePaise == null ||
         !RegExp(r'^(?:[A-Z]{2}-)?CANBNK(?:-S)?$').hasMatch(sms.sender.toUpperCase())) {
       return false;
