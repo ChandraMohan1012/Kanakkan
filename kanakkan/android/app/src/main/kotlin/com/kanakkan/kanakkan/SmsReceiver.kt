@@ -82,6 +82,8 @@ class SmsReceiver : BroadcastReceiver() {
             val body = data.first.toString()
             val timestamp = data.second
             val payload = mapOf(
+                "captureStart" to context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getLong("date_only_capture_start_ms", 0L),
                 "sender" to sender,
                 "body" to body,
                 "timestamp" to timestamp

@@ -142,6 +142,11 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // Persist once across restarts. Never backfill the entire historic inbox.
+        val prefs = getSharedPreferences("kanakkan_sms_buffer", android.content.Context.MODE_PRIVATE)
+        val startKey = "date_only_capture_start_ms"
+        val captureStart = prefs.getLong(startKey, 0L).takeIf { it > 0L }
+            ?: System.currentTimeMillis().also { prefs.edit().putLong(startKey, it).apply() }
         lockChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.kanakkan/screen_lock")
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL)
@@ -182,7 +187,8 @@ class MainActivity : FlutterFragmentActivity() {
                                     limit,
                                     daysBack
                                 )
-                                runOnUiThread { result.success(messages) }
+                                val batch = messages.map { it + ("captureStart" to captureStart) }
+                                runOnUiThread { result.success(batch) }
                             }
                         }
                     }
@@ -236,7 +242,7 @@ class MainActivity : FlutterFragmentActivity() {
                     observeInbox()
                     val buffered = SmsReceiver.getAndClearPendingSms(applicationContext)
                     for (sms in buffered) {
-                        events?.success(sms)
+                        events?.success(sms + ("captureStart" to captureStart))
                     }
                 }
 

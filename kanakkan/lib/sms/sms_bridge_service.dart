@@ -13,7 +13,10 @@ class RawSmsMessage {
   final String body;
   final DateTime timestamp;
 
+  final int? captureStart;
+
   const RawSmsMessage({
+    this.captureStart,
     required this.sender,
     required this.body,
     required this.timestamp,
@@ -22,6 +25,7 @@ class RawSmsMessage {
   factory RawSmsMessage.fromMap(Map<dynamic, dynamic> map) {
     final tsMillis = (map['timestamp'] as num?)?.toInt();
     return RawSmsMessage(
+      captureStart: (map['captureStart'] as num?)?.toInt(),
       sender: (map['sender'] as String?) ?? '',
       body: (map['body'] as String?) ?? '',
       timestamp: tsMillis != null
@@ -206,6 +210,7 @@ class SmsBridgeService {
         await refreshInbox(limit: 20);
         return;
       }
+      if (event['timestamp'] is! num) return;
       final sms = RawSmsMessage.fromMap(event);
       await _enqueue(() async {
         final settings = await dao.watchSettings().first;
@@ -229,7 +234,12 @@ class SmsBridgeService {
           if (event is Map) {
             unawaited(_receive(event));
           }
-        }, onError: (_) {});
+        }, onError: (_) {
+          debugPrint('SMS event stream error. Checking inbox.');
+          unawaited(_receive({'inboxChanged': true}));
+        }, onDone: () {
+          _subscription = null;
+        });
       } on MissingPluginException {
         // Non-Android platform
       }
@@ -244,7 +254,11 @@ class SmsBridgeService {
                 final notif = RawUpiNotification.fromMap(event);
                 _enqueue(() => processIncomingUpiNotification(notif));
               }
-            }, onError: (_) {});
+            }, onError: (_) {
+              debugPrint('UPI notification stream error.');
+            }, onDone: () {
+              _upiNotifSubscription = null;
+            });
       } on MissingPluginException {
         // Non-Android platform
       }
@@ -273,7 +287,7 @@ class SmsBridgeService {
       final page = <(RawSmsMessage, SmsParseResult)>[];
       final hashes = <String>{};
       for (final item in rawList) {
-        if (item is! Map) continue;
+        if (item is! Map || item['timestamp'] is! num) continue;
         final msg = RawSmsMessage.fromMap(item);
         if (minTimestamp != null && msg.timestamp.isBefore(minTimestamp)) continue;
         final result = parser.parse(sender: msg.sender, body: msg.body, receivedAt: msg.timestamp);
@@ -335,7 +349,13 @@ class SmsBridgeService {
   static bool allowReceiptTime(RawSmsMessage sms, ParsedSmsTransaction txn,
       DateTime now) {
     final age = now.difference(sms.timestamp);
-    if (age.isNegative || age > const Duration(minutes: 5) ||
+    final start = sms.captureStart;
+    // Delayed processing is safe for messages received since activation.
+    // Older clients without a marker retain the original fresh-only rule.
+    final eligible = start != null && start > 0
+        ? sms.timestamp.millisecondsSinceEpoch >= start
+        : age <= const Duration(minutes: 5);
+    if (age.isNegative || !eligible ||
         txn.timestamp != sms.timestamp || txn.upiRef == null ||
         txn.last4 == null || txn.balancePaise == null ||
         !RegExp(r'^(?:[A-Z]{2}-)?CANBNK(?:-S)?$').hasMatch(sms.sender.toUpperCase())) {
@@ -397,6 +417,7 @@ class SmsBridgeService {
     if (minTimestamp != null && txn.timestamp.isBefore(minTimestamp)) return false;
     final hash = _hash(txn, txn.timestamp);
     return dao.recordSmsTransaction(
+      dateOnly: !txn.hasBankTime,
       bankName: txn.bankName,
       type: txn.type,
       amountPaise: txn.amountPaise,

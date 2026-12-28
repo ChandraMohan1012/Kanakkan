@@ -1662,6 +1662,7 @@ class LedgerDao {
 
   /// Reject duplicates and unmatched alerts before changing balances.
   Future<bool> recordSmsTransaction({
+    bool dateOnly = false,
     required String bankName,
     required String type,
     required int amountPaise,
@@ -1677,6 +1678,7 @@ class LedgerDao {
     bool isAtmWithdrawal = false,
   }) {
     return _recordAutoCapturedBankTransaction(
+      dateOnly: dateOnly,
       bankName: bankName,
       type: type,
       amountPaise: amountPaise,
@@ -2059,6 +2061,7 @@ class LedgerDao {
   }
 
   Future<bool> _recordAutoCapturedBankTransaction({
+    bool dateOnly = false,
     required String bankName,
     required String type,
     required int amountPaise,
@@ -2084,6 +2087,29 @@ class LedgerDao {
       final matchedAccount = await _matchBankAccount(bankName, last4);
       if (matchedAccount == null) return false;
       final accountId = matchedAccount.id;
+      // A delayed alert can arrive after the user entered the payment.
+      // Hold ambiguous matches for review instead of changing the balance twice.
+      if (dateOnly && rawSms != null) {
+        const window = Duration(minutes: 5);
+        final start = timestamp.subtract(window);
+        final end = timestamp.add(window);
+        final manual = _page != null
+            ? _page.nearby.values.any((t) =>
+                !t.isDeleted && t.source == 'manual' && t.accountId == accountId &&
+                t.type == type && t.amountPaise == amountPaise &&
+                !t.timestamp.isBefore(start) && !t.timestamp.isAfter(end))
+            : (await (db.select(db.transactions)
+                  ..where((t) => t.isDeleted.equals(false) &
+                      t.source.equals('manual') & t.accountId.equals(accountId) &
+                      t.type.equals(type) & t.amountPaise.equals(amountPaise) &
+                      t.timestamp.isBiggerOrEqualValue(start) &
+                      t.timestamp.isSmallerOrEqualValue(end))
+                  ..limit(1)).getSingleOrNull()) != null;
+        if (manual) {
+          await saveUnreadableSms(sender: bankName, body: rawSms, receivedAt: timestamp);
+          return false;
+        }
+      }
       // Earlier versions keyed SMS by delivery time. A rescan must not
       // post the same message again after switching to bank timestamps.
       if (legacyHash != null && legacyHash != dedupeHash) {
