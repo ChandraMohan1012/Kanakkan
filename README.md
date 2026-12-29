@@ -1,8 +1,22 @@
-# Kanakkan
+![Kanakkan — Offline-first Android app for tracking UPI payments and budgeting between paydays, with a separate Python finance dashboard.](docs/project-cover.svg)
 
-**Kanakkan** is an offline-first, privacy-focused personal finance, UPI ledger, and salary-cycle budgeting Android app tailored for Indian users, paired with a standalone **Kanakkan CFO & ML Lab** web dashboard (`kanakkan_model`).
+[Project overview](https://chandramohanr.pages.dev/projects/kanakkan/) · [Android app](kanakkan/) · [CFO lab](kanakkan_model/)
 
----
+Kanakkan helps people answer a practical question between paydays. **How much can I spend before my next salary arrives?** The Android app pairs a UPI ledger with salary-cycle budgets, spending forecasts and savings goals. The Python lab runs separately.
+
+## Start with the Android app
+
+Install Flutter and the Android SDK, then connect a device or start an emulator.
+
+~~~bash
+git clone https://github.com/ChandraMohan1012/Kanakkan.git
+cd Kanakkan/kanakkan
+flutter doctor
+flutter pub get
+flutter run
+~~~
+
+Run the commands in the detailed setup section from the repository root.
 
 ## Repository Structure
 
