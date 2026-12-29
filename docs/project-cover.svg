@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="206" viewBox="0 0 1200 206">
+<defs><linearGradient id="bg"><stop stop-color="#082728"/><stop offset="1" stop-color="#14565a"/></linearGradient></defs>
+<rect width="1200" height="206" rx="18" fill="url(#bg)"/>
+<g fill="none" stroke="#85ced1" stroke-width="2" transform="translate(1010 103) rotate(-15)">
+<ellipse rx="88" ry="32" opacity="0.86" transform="rotate(0)"/>
+<ellipse rx="93" ry="34" opacity="0.81" transform="rotate(6)"/>
+<ellipse rx="98" ry="36" opacity="0.77" transform="rotate(12)"/>
+<ellipse rx="103" ry="38" opacity="0.72" transform="rotate(18)"/>
+<ellipse rx="108" ry="40" opacity="0.68" transform="rotate(24)"/>
+<ellipse rx="113" ry="42" opacity="0.64" transform="rotate(30)"/>
+<ellipse rx="118" ry="44" opacity="0.59" transform="rotate(36)"/>
+<ellipse rx="123" ry="46" opacity="0.54" transform="rotate(42)"/>
+<ellipse rx="128" ry="48" opacity="0.50" transform="rotate(48)"/>
+<ellipse rx="133" ry="50" opacity="0.46" transform="rotate(54)"/>
+<ellipse rx="138" ry="52" opacity="0.41" transform="rotate(60)"/>
+<ellipse rx="143" ry="54" opacity="0.36" transform="rotate(66)"/>
+<ellipse rx="148" ry="56" opacity="0.32" transform="rotate(72)"/>
+<ellipse rx="153" ry="58" opacity="0.28" transform="rotate(78)"/>
+<ellipse rx="158" ry="60" opacity="0.23" transform="rotate(84)"/>
+<ellipse rx="163" ry="62" opacity="0.19" transform="rotate(90)"/>
+<ellipse rx="168" ry="64" opacity="0.14" transform="rotate(96)"/>
+</g>
+<g font-family="Arial,sans-serif"><text x="54" y="100" font-size="60" font-weight="bold" fill="#fff">Kanakkan<tspan fill="#85ced1">.</tspan></text>
+<text x="57" y="153" font-size="28" fill="#a9dfe0">Personal finance for Android</text></g></svg>
