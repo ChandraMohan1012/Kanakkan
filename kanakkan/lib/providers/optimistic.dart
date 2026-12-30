@@ -1,3 +1,5 @@
+import 'package:kanakkan/data/remote/diagnostics.dart';
+import 'package:kanakkan/data/remote/error_reporter.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:kanakkan/core/widgets/app_icon.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -22,11 +24,16 @@ class Drafts extends Notifier<Map<String, String>> {
       failed();
       return false;
     }
+    final op = key.startsWith('entry:new:') ? 'add_entry'
+        : key.startsWith('entry:') ? 'edit_entry' : 'save_form';
+    Diagnostics.action(op);
     state = {...state, key: value};
     try {
       await persist();
+      Diagnostics.action('save_completed');
       return true;
-    } catch (_) {
+    } catch (e, st) {
+      ErrorReporter.recordError(e, st, operation: op);
       if (ref.mounted) failed();
       return false;
     } finally {

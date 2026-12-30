@@ -1,3 +1,5 @@
+import 'package:kanakkan/data/remote/diagnostics.dart';
+import 'package:kanakkan/data/remote/error_reporter.dart';
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show debugPrint;
@@ -211,6 +213,7 @@ class SmsBridgeService {
         return;
       }
       if (event['timestamp'] is! num) return;
+      Diagnostics.action('sms_received');
       final sms = RawSmsMessage.fromMap(event);
       await _enqueue(() async {
         final settings = await dao.watchSettings().first;
@@ -219,7 +222,8 @@ class SmsBridgeService {
         if (sms.timestamp.isBefore(cutoff)) return false;
         return processIncomingSms(sms, minTimestamp: cutoff);
       });
-    } catch (_) {
+    } catch (e, st) {
+      ErrorReporter.recordError(e, st, operation: 'sms_receive');
       // No raw message in logs. The next resume scan can retry the import.
       debugPrint('SMS processing failed. Will retry on resume.');
     }
@@ -234,7 +238,8 @@ class SmsBridgeService {
           if (event is Map) {
             unawaited(_receive(event));
           }
-        }, onError: (_) {
+        }, onError: (Object e, StackTrace st) {
+          ErrorReporter.recordError(e, st, operation: 'sms_listener');
           debugPrint('SMS event stream error. Checking inbox.');
           unawaited(_receive({'inboxChanged': true}));
         }, onDone: () {
@@ -254,7 +259,8 @@ class SmsBridgeService {
                 final notif = RawUpiNotification.fromMap(event);
                 _enqueue(() => processIncomingUpiNotification(notif));
               }
-            }, onError: (_) {
+            }, onError: (Object e, StackTrace st) {
+              ErrorReporter.recordError(e, st, operation: 'upi_listener');
               debugPrint('UPI notification stream error.');
             }, onDone: () {
               _upiNotifSubscription = null;
@@ -315,7 +321,8 @@ class SmsBridgeService {
       ));
     } on MissingPluginException {
       return 0;
-    } on PlatformException {
+    } on PlatformException catch (e, st) {
+      ErrorReporter.recordError(e, st, operation: 'sms_scan');
       return 0;
     }
   }

@@ -1,3 +1,4 @@
+import 'data/remote/diagnostics.dart';
 import 'providers/palette_provider.dart';
 
 import 'dart:async';
@@ -44,6 +45,7 @@ Future<void> main() async {
       publishableKey: SupabaseSyncService.supabaseAnonKey,
       httpClient: BoundedHttpClient(),
     );
+    Diagnostics.attach(Supabase.instance.client);
   }
   runApp(
     ProviderScope(

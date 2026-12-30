@@ -165,3 +165,22 @@ async function testPredictValidationAndErrors() {
 }
 
 assert.doesNotMatch(script, /(?:\.innerHTML|\bhtml|uHtml|aHtml)\s*\+?=\s*`/);
+
+{
+  const elem = () => ({
+    style: {}, children: [], value:'all', textContent:'',
+    appendChild(el) { this.children.push(el); },
+    replaceChildren() { this.children = []; }
+  });
+  const ui = {diagMeta:elem(),diagFilter:elem(),diagRows:elem()};
+  const doc = {getElementById:id=>ui[id],createElement:elem};
+  const sandbox = {document:doc,__HAS_ENV_CREDS__:false};
+  vm.runInNewContext(script, sandbox);
+  vm.runInNewContext("diagnosticRows = [{id:'sample', occurred_at:'2026-12-30T04:00:00Z', screen:'edit_transaction', operation:'save', error_class:'StateError', frames:['dao.dart:42'], actions:[{at:'2026-12-30T03:59:59Z',action:'change_account'}],resolved:false}]; renderDiagnostics()",sandbox);
+  assert.equal(ui.diagRows.children.length,1);
+  assert.match(JSON.stringify(ui.diagRows.children),/change_account/);
+  assert.match(JSON.stringify(ui.diagRows.children),/dao.dart:42/);
+  ui.diagFilter.value='closed';
+  sandbox.renderDiagnostics();
+  assert.equal(ui.diagRows.children.length,0);
+}

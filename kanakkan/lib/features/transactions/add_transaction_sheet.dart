@@ -1,3 +1,5 @@
+import 'package:kanakkan/data/remote/diagnostics.dart';
+import 'package:kanakkan/data/remote/error_reporter.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:kanakkan/core/widgets/app_icon.dart';
 
@@ -55,6 +57,7 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
   @override
   void initState() {
     super.initState();
+    Diagnostics.sheet('add_transaction');
     final now = DateTime.now();
     _dateController = TextEditingController(text: _formatDate(now));
     _timeController = TextEditingController(text: _formatTime(now));
@@ -62,6 +65,7 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
 
   @override
   void dispose() {
+    Diagnostics.sheet(null);
     _amountController.dispose();
     _payeeController.dispose();
     _noteController.dispose();
@@ -297,7 +301,8 @@ class _AddTransactionSheetState extends ConsumerState<AddTransactionSheet> {
       }
 
       if (mounted) Navigator.of(context).pop();
-    } catch (e) {
+    } catch (e, st) {
+      ErrorReporter.recordError(e, st, operation: 'add_entry');
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('Could not save entry: $e')));

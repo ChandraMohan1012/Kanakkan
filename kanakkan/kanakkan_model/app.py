@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from uuid import UUID
 import math
 import os
 import threading
@@ -412,6 +413,49 @@ _KNOWN_FEATURES = [
     "merge_txn",
     "group_split",
 ]
+
+
+def _diagnostic_owner(authorization: str | None):
+    token = _extract_bearer(authorization)
+    if not token:
+        raise HTTPException(401, "Sign in again.")
+    try:
+        client, uid, _, _ = authenticate_user(bearer_token=token)
+        return client, uid
+    except PermissionError as exc:
+        raise HTTPException(401, "Sign in again.") from exc
+    except Exception as exc:
+        raise HTTPException(503, "Authentication unavailable.") from exc
+
+
+@app.get("/api/diagnostics")
+def diagnostic_history(authorization: str | None = Header(default=None)):
+    client, uid = _diagnostic_owner(authorization)
+    try:
+        result = (client.table("app_error_events")
+                  .select("id,occurred_at,screen,operation,error_class,frames,actions,build,lifecycle,resolved")
+                  .eq("user_id", uid).order("occurred_at", desc=True).limit(100).execute())
+        return JSONResponse(result.data, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        raise HTTPException(503, "Error history unavailable.") from exc
+
+
+class DiagnosticStatus(BaseModel):
+    resolved: bool
+
+
+@app.patch("/api/diagnostics/{event_id}")
+def diagnostic_status(event_id: UUID, payload: DiagnosticStatus,
+                      authorization: str | None = Header(default=None)):
+    client, uid = _diagnostic_owner(authorization)
+    try:
+        result = (client.table("app_error_events").update({"resolved": payload.resolved})
+                  .eq("user_id", uid).eq("id", str(event_id)).execute())
+    except Exception as exc:
+        raise HTTPException(503, "Could not update status.") from exc
+    if not result.data:
+        raise HTTPException(404, "Event unavailable.")
+    return {"resolved": payload.resolved}
 
 
 @app.post("/api/monitor")
@@ -1023,6 +1067,18 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     </div>
 
     <div id="tab3" class="hidden">
+      <section class="card" style="margin-bottom:14px">
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <h3>Error history</h3>
+          <select aria-label="Filter errors" id="diagFilter" onchange="renderDiagnostics()">
+            <option value="all">All events</option><option value="open">Unresolved</option>
+            <option value="closed">Resolved</option>
+          </select>
+        </div>
+        <div id="diagMeta" class="muted" role="status">Refresh Monitor to load errors.</div>
+        <div id="diagRows" style="max-height:440px;overflow:auto;overflow-wrap:anywhere"></div>
+      </section>
+
       <div class="card" style="margin-bottom:14px;">
         <div class="row" style="justify-content:space-between;align-items:center;">
           <div>
@@ -1058,6 +1114,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     return (email && password) ? { email, password } : {};
   }
   function signOutUi() {
+    resetDiagnostics();
     session = null;
     pendingAuth = null;
     document.getElementById('password').value = '';
@@ -1074,9 +1131,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     'Home Overview',
     'ML Scorecard & Predictor',
     'CFO Planner (Goal & Wealth)',
-    'Monitor & Audit (Read-Only)'
+    'Monitor & Audit'
   ];
   function switchTab(n) {
+    if (n === 3 && session) void loadDiagnostics();
     for (let i = 0; i <= 3; i++) {
       document.getElementById('tab' + i).classList.toggle('hidden', i !== n);
       document.getElementById('tabBtn' + i).classList.toggle('active', i === n);
@@ -1461,11 +1519,90 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     try { return new Date(ts).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST'; }
     catch (_) { return ts; }
   }
+  let diagnosticRows = [], diagRequest = 0;
+  function resetDiagnostics() {
+    diagRequest++;
+    diagnosticRows = [];
+    document.getElementById('diagRows')?.replaceChildren?.();
+    document.getElementById('diagMeta').textContent = '';
+  }
+  function eventTime(value) {
+    return new Date(value).toLocaleString('en-IN', {timeZone:'Asia/Kolkata',hour12:true});
+  }
+  function renderDiagnostics() {
+    const root = document.getElementById('diagRows');
+    root.replaceChildren();
+    const filter = document.getElementById('diagFilter').value;
+    const visible = diagnosticRows.filter(e => filter === 'all' ||
+        (e.resolved ? 'closed' : 'open') === filter);
+    const counts = new Map();
+    for (const e of visible) {
+      const key = e.operation + ' / ' + e.error_class;
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    document.getElementById('diagMeta').textContent = visible.length
+      ? visible.length + ' of latest ' + diagnosticRows.length + ' events · IST · Expand for details'
+      : 'No matching events in the latest 100.';
+    function line(parent, tag, value) {
+      const el = document.createElement(tag);
+      el.textContent = value;
+      parent.appendChild(el);
+      return el;
+    }
+    for (const e of visible) {
+      const key = e.operation + ' / ' + e.error_class;
+      const box = line(root, 'details', '');
+      box.style.padding = '12px 0';
+      const summary = line(box, 'summary', (e.resolved ? 'Resolved' : 'Open') +
+        ' · ' + eventTime(e.occurred_at) + ' · ' + key + ' (' + counts.get(key) + ')');
+      summary.style.cursor = 'pointer';
+      line(box, 'p', e.screen + ' · ' + e.lifecycle + ' · Build ' + e.build);
+      line(box, 'strong', 'App stack');
+      if (!e.frames.length) line(box, 'p', 'No app frame available');
+      for (const f of e.frames) line(box, 'div', f);
+      line(box, 'h4', 'Activity before the error');
+      const list = line(box, 'ol', '');
+      for (const a of e.actions) {
+        line(list, 'li', eventTime(a?.at) + ' · ' + String(a?.action || 'unknown'));
+      }
+      const btn = line(box, 'button', e.resolved ? 'Reopen' : 'Mark resolved');
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          const res = await authFetch('/api/diagnostics/' + encodeURIComponent(e.id),
+            {method:'PATCH',body:JSON.stringify({resolved:!e.resolved})});
+          if (!res.ok) throw Error();
+          await loadDiagnostics();
+        } catch (_) {
+          btn.disabled = false;
+          btn.textContent = 'Status update failed. Retry';
+        }
+      };
+    }
+  }
+  async function loadDiagnostics() {
+    resetDiagnostics();
+    const request = diagRequest;
+    const owner = session?.user_id;
+    const meta = document.getElementById('diagMeta');
+    meta.textContent = 'Loading error history…';
+    try {
+      const res = await authFetch('/api/diagnostics', {method:'GET'});
+      if (!res.ok) throw Error();
+      const rows = await res.json();
+      if (request !== diagRequest || !session || session.user_id !== owner) return;
+      diagnosticRows = rows;
+      renderDiagnostics();
+    } catch (_) {
+      if (request === diagRequest) meta.textContent = 'Error history unavailable. Refresh to retry.';
+    }
+  }
   async function loadMonitor() {
     try { await ensureAuth(); } catch (e) {
       document.getElementById('monSyncMeta').innerHTML = markup`<span class="bad">${e.message}</span>`;
       return;
     }
+    void loadDiagnostics();
     const res = await authFetch('/api/monitor', {
       method: 'POST', body: JSON.stringify({})
     });

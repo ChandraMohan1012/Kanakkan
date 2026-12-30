@@ -1,3 +1,4 @@
+import 'diagnostics.dart';
 import 'package:flutter/foundation.dart';
 
 /// Structured error & sync failure event with PII redaction (C09).
@@ -89,6 +90,7 @@ class ErrorReporter {
       errorClass: error.runtimeType.toString(),
       message: redact(error.toString()),
     );
+    Diagnostics.report(operation, buildLabel, event.errorClass, stack);
     _recentEvents.add(event);
     if (_recentEvents.length > 50) {
       _recentEvents.removeAt(0);
@@ -96,7 +98,7 @@ class ErrorReporter {
     debugPrint(
       '[ErrorReporter] op=${event.operation} build=${event.build} '
       'dur=${event.durationMs ?? 0}ms class=${event.errorClass} '
-      'msg=${event.message}',
+      'event recorded',
     );
     return event;
   }

@@ -1,3 +1,5 @@
+import 'package:kanakkan/data/remote/diagnostics.dart';
+import 'package:kanakkan/data/remote/error_reporter.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:kanakkan/core/widgets/app_icon.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -125,6 +127,7 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
   @override
   void initState() {
     super.initState();
+    Diagnostics.sheet('edit_transaction');
     FeatureUsageTracker.instance.record('tag_sheet');
     _nameController = TextEditingController(text: widget.transaction.payee);
     final paise = widget.transaction.amountPaise;
@@ -143,6 +146,7 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
 
   @override
   void dispose() {
+    Diagnostics.sheet(null);
     _nameController.dispose();
     _amountController.dispose();
     super.dispose();
@@ -252,6 +256,7 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
       ),
     );
     if (choice == null) return;
+    Diagnostics.action('delete_entry');
 
     setState(() => _isBusy = true);
     try {
@@ -262,6 +267,11 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
             reverseBalance: choice == 'refund',
           );
       if (mounted) Navigator.of(context).pop();
+    } catch (e, st) {
+      ErrorReporter.recordError(e, st, operation: 'delete_entry');
+      if (mounted) {
+        setState(() => _amountError = 'Delete failed. Please retry.');
+      }
     } finally {
       if (mounted) setState(() => _isBusy = false);
     }
@@ -659,7 +669,10 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
                 onChanged: _isBusy
                     ? null
                     : (val) {
-                        if (val != null) setState(() => _accountId = val);
+                        if (val != null) {
+                          Diagnostics.action('change_account');
+                          setState(() => _accountId = val);
+                        }
                       },
               ),
             ],

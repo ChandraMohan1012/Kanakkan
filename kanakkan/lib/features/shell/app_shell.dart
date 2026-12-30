@@ -1,3 +1,5 @@
+import 'package:kanakkan/data/remote/diagnostics.dart';
+import 'package:kanakkan/data/remote/error_reporter.dart';
 import 'package:kanakkan/core/widgets/app_icon.dart';
 import 'package:hugeicons/hugeicons.dart';
 
@@ -38,6 +40,7 @@ class _AppShellState extends ConsumerState<AppShell>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _applySystemUiPolicy();
+    Diagnostics.tab('home');
     FeatureUsageTracker.instance.record('home');
     _initSmsBridge();
     _triggerAutoGmailSync();
@@ -62,7 +65,9 @@ class _AppShellState extends ConsumerState<AppShell>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    Diagnostics.action(state.name);
     if (state == AppLifecycleState.resumed) {
+      Diagnostics.retry();
       _applySystemUiPolicy();
       ref.invalidate(cycleSummaryProvider);
       _initSmsBridge();
@@ -107,9 +112,11 @@ class _AppShellState extends ConsumerState<AppShell>
       );
       _lastGmailSyncAt = DateTime.now();
       if (mounted) ref.read(gmailReconnectProvider.notifier).mark(null);
-    } on GmailAuthException {
+    } on GmailAuthException catch (e, st) {
+      ErrorReporter.recordError(e, st, operation: 'gmail_auth');
       if (mounted) ref.read(gmailReconnectProvider.notifier).mark(email);
-    } catch (_) {
+    } catch (e, st) {
+      ErrorReporter.recordError(e, st, operation: 'gmail_sync');
       // Silent background email sync: never disrupt Home UI.
     } finally {
       _gmailSyncInFlight = false;
@@ -122,7 +129,8 @@ class _AppShellState extends ConsumerState<AppShell>
     bridge.startRealtimeListener();
     try {
       await bridge.refreshInbox();
-    } catch (_) {
+    } catch (e, st) {
+      ErrorReporter.recordError(e, st, operation: 'sms_refresh');
       debugPrint('SMS inbox refresh failed. Will retry on resume.');
     }
   }
@@ -162,7 +170,10 @@ class _AppShellState extends ConsumerState<AppShell>
           );
         },
       );
-      if (result != null) _syncWarningShown = false;
+      if (result != null) {
+        _syncWarningShown = false;
+        Diagnostics.retry();
+      }
     } finally {
       _syncRunning = false;
       if (mounted && _syncQueued) {
@@ -255,6 +266,7 @@ class _AppShellState extends ConsumerState<AppShell>
   void _pageChanged(int i) {
     if (i == _currentIndex) return;
     setState(() => _currentIndex = i);
+    Diagnostics.tab(_tabs[i].toLowerCase());
     FeatureUsageTracker.instance.record(_tabs[i].toLowerCase());
   }
 
