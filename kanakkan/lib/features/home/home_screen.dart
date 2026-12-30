@@ -116,18 +116,23 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       if (hidden) return;
       showModalBottomSheet<void>(
         context: context,
-        builder: (ctx) => SafeArea(
-          child: ListView(
-            shrinkWrap: true,
-            children: [
-              for (final a in active)
-                ListTile(
-                  title: Text(a.name),
-                  subtitle: a.last4 == null ? null : Text('A/c ••${a.last4}'),
-                  trailing: Text(money(a.balancePaise)),
-                ),
-            ],
-          ),
+        builder: (ctx) => Consumer(
+          builder: (context, ref, _) {
+            final live = ref.watch(accountsProvider).asData?.value ?? accounts;
+            return SafeArea(
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final a in live.where((a) => a.isActive && !a.isDeleted))
+                    ListTile(
+                      title: Text(a.name),
+                      subtitle: a.last4 == null ? null : Text('A/c ••${a.last4}'),
+                      trailing: Text(money(a.balancePaise)),
+                    ),
+                ],
+              ),
+            );
+          },
         ),
       );
     }

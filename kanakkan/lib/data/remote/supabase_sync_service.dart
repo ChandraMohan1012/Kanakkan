@@ -95,12 +95,13 @@ class SupabaseSyncService {
   User? get currentUser => _client?.auth.currentUser;
 
   /// Safe background sync that never throws if offline or unauthenticated.
-  Future<SyncResult?> tryBackgroundSync() async {
+  Future<SyncResult?> tryBackgroundSync({void Function()? onFailure}) async {
     if (!isConfigured || currentUser == null || _isSigningOut) return null;
     try {
       _circuitBreaker.acquire();
       return await syncNow();
     } catch (_) {
+      if (!_isSigningOut && currentUser != null) onFailure?.call();
       return null;
     }
   }

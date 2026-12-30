@@ -75,7 +75,7 @@ class LedgerDao {
       return {for (final row in rows) row.read(t.accountId)!: row.read(maxTime)!};
     }
     final latest = await times(t.isDeleted.equals(false));
-    final balances = await times(t.source.equals('sms') & t.note.contains('[bank-balance:'));
+    final balances = await times(t.isDeleted.equals(false) & t.source.equals('sms') & t.note.contains('[bank-balance:'));
     final reviews = <String, EmailReviewItem>{};
     if (ownerScope != null) {
       for (final ids in _chunks(messageIds)) {
@@ -528,6 +528,7 @@ class LedgerDao {
     if (_page != null) return _page.balances[accountId];
     final rows = await (db.select(db.transactions)
           ..where((t) => t.accountId.equals(accountId) &
+              t.isDeleted.equals(false) &
               t.source.equals('sms') &
               t.note.contains('[bank-balance:'))
           ..orderBy([(t) => OrderingTerm.desc(t.timestamp)])
@@ -861,6 +862,7 @@ class LedgerDao {
   }
 
   Future<void> updateTransactionTag({
+    void Function()? onProtectedBalance,
     required String transactionId,
     required String bucket,
     String? categoryId,
@@ -880,6 +882,7 @@ class LedgerDao {
     }
     final now = DateTime.now();
     final cleanDisplay = payeeName?.trim();
+    var protectedBalance = false;
     await db.transaction(() async {
       final existing = await (db.select(
         db.transactions,
@@ -957,16 +960,23 @@ class LedgerDao {
         ),
       );
 
+      protectedBalance = (alreadyIncluded || skipNew) &&
+          ((accountId != null && accountId != existing.accountId) ||
+              nextType != existing.type || nextAmountPaise != existing.amountPaise);
       String? nextAccountId;
       if (accountId != null && accountId != existing.accountId) {
         final newAccount = await (db.select(
           db.accounts,
         )..where((a) => a.id.equals(accountId))).getSingleOrNull();
-        if (newAccount != null) {
+        if (newAccount == null || newAccount.isDeleted || !newAccount.isActive) {
+          throw StateError('Destination account unavailable');
+        } else {
           final oldAccount = await (db.select(
             db.accounts,
           )..where((a) => a.id.equals(existing.accountId))).getSingleOrNull();
-          if (oldAccount != null) {
+          if (oldAccount == null) {
+            throw StateError('Original account unavailable');
+          } else {
             await (db.update(
               db.accounts,
             )..where((a) => a.id.equals(oldAccount.id))).write(
@@ -1009,6 +1019,13 @@ class LedgerDao {
         db.transactions,
       )..where((t) => t.id.equals(transactionId))).write(
         TransactionsCompanion(
+          // Balance markers belong to the original account only.
+          note: nextAccountId == null || existing.note == null
+              ? const Value.absent()
+              : Value(existing.note!
+                  .replaceFirst('[balance-included]', '')
+                  .replaceAll(RegExp(r'\[bank-balance:-?\d+\]'), '')
+                  .trim()),
           accountId: nextAccountId != null
               ? Value(nextAccountId)
               : const Value.absent(),
@@ -1046,6 +1063,7 @@ class LedgerDao {
         );
       }
     });
+    if (protectedBalance) onProtectedBalance?.call();
   }
 
   Future<void> updateAccountBalance({

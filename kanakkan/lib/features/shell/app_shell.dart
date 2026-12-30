@@ -132,9 +132,44 @@ class _AppShellState extends ConsumerState<AppShell>
     _syncDebounce = Timer(const Duration(seconds: 3), _triggerAutoSync);
   }
 
+  bool _syncRunning = false;
+  bool _syncQueued = false;
+  bool _syncWarningShown = false;
+
   Future<void> _triggerAutoSync() async {
     if (!mounted) return;
-    await ref.read(supabaseSyncProvider).tryBackgroundSync();
+    if (_syncRunning) {
+      _syncQueued = true;
+      return;
+    }
+    _syncRunning = true;
+    try {
+      final result = await ref.read(supabaseSyncProvider).tryBackgroundSync(
+        onFailure: () {
+          if (!mounted || _syncWarningShown ||
+              WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+            return;
+          }
+          _syncWarningShown = true;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text('Cloud sync failed. Check your connection.'),
+              action: SnackBarAction(label: 'Retry', onPressed: () {
+                _syncWarningShown = false;
+                _triggerAutoSync();
+              }),
+            ),
+          );
+        },
+      );
+      if (result != null) _syncWarningShown = false;
+    } finally {
+      _syncRunning = false;
+      if (mounted && _syncQueued) {
+        _syncQueued = false;
+        _scheduleDebouncedSync();
+      }
+    }
   }
 
   Future<void> _checkQuickSpendLaunch() async {

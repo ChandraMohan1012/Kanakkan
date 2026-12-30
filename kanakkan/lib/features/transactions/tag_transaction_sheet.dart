@@ -179,7 +179,8 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
           ? widget.transaction.upiVpa!
           : widget.transaction.payee;
 
-      final pending = previewSave(
+      var protectedBalance = false;
+      final saved = await previewSave(
         context,
         ref,
         'entry:${widget.transaction.id}',
@@ -188,6 +189,7 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
             .read(ledgerDaoProvider)
             .updateTransactionTag(
               transactionId: widget.transaction.id,
+              onProtectedBalance: () => protectedBalance = true,
               type: _type,
               bucket: _bucket,
               categoryId: _categoryId,
@@ -200,8 +202,19 @@ class _TagTransactionSheetState extends ConsumerState<TagTransactionSheet> {
               amountPaise: parsedPaise,
             ),
       );
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (!saved) {
+        setState(() => _amountError = 'Changes not saved. Please retry.');
+        return;
+      }
+      if (protectedBalance) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text(
+            'Entry saved. A later bank balance already covers this transaction.',
+          )),
+        );
+      }
       Navigator.of(context).pop();
-      await pending;
     } catch (_) {
       if (mounted) {
         setState(() => _amountError = 'Could not save changes. Please retry.');
