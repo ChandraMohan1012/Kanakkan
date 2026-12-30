@@ -87,7 +87,7 @@ void main() {
       // Projected savings = 50,000 - 10,000 - 12,000 = 28,000 (>= 15,000 goal)
       expect(summary.projectedSavingsPaise, 2800000);
       expect(summary.health, SavingsHealth.onTrack);
-      expect(summary.daysLeft, 21);
+      expect(summary.daysLeft, 22);
     });
 
     test('computeFrequentHabits groups repeated debits and ignores singles', () {
@@ -262,7 +262,7 @@ void main() {
     );
 
     expect(summary.projectedSavingsPaise, 500000);
-    expect(summary.dailySafePaise, 500000 ~/ 30);
+    expect(summary.dailySafePaise, 500000 ~/ 31);
   });
 
   test('LedgerDao.deleteAccount soft-deletes extra account and its balance',

@@ -95,6 +95,18 @@ begin
     execute 'reset role';
   end loop;
   raise notice 'All 10 tables passed';
+
+  -- Cross-user foreign key check: User A cannot reference User B's account
+  execute 'set local role authenticated';
+  perform set_config('request.jwt.claim.sub',a::text,true);
+  perform set_config('request.jwt.claims',json_build_object('sub',a,'role','authenticated')::text,true);
+  begin
+    insert into public.transactions(user_id,id,account_id,type,amount_paise,payee,source,timestamp)
+    values (a,prefix || '-fk-bad',prefix || b::text,'debit',100,'CrossUser','manual',now());
+    raise exception 'Cross-user account_id FK allowed';
+  exception when foreign_key_violation then null;
+  end;
+  execute 'reset role';
 end;
 $test$;
 rollback;

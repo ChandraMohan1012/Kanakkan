@@ -2,7 +2,11 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const source = fs.readFileSync(__dirname + '/../../kanakkan_model/app.py', 'utf8');
+const path = require('node:path');
+const appPath = fs.existsSync(path.join(__dirname, '../kanakkan_model/app.py'))
+  ? path.join(__dirname, '../kanakkan_model/app.py')
+  : path.join(__dirname, '../../kanakkan_model/app.py');
+const source = fs.readFileSync(appPath, 'utf8');
 const script = source.split('<script>')[1].split('</script>')[0];
 const cells = [];
 const body = {
@@ -56,5 +60,127 @@ async function testRotation() {
   assert.equal(requests,6);
   assert.equal(vm.runInContext('session',context), null);
 }
-testRotation().catch(error => { console.error(error); process.exitCode = 1; });
+testRotation()
+  .then(() => testPredictValidationAndErrors())
+  .catch(error => { console.error(error); process.exitCode = 1; });
+
+async function testPredictValidationAndErrors() {
+  // Error formatter tests
+  assert.equal(
+    context.formatApiError({ detail: [{ loc: ['body', 'amount_inr'], msg: 'Input should be greater than 0' }] }),
+    'Please enter an amount greater than zero.'
+  );
+  assert.equal(
+    context.formatApiError({
+      detail: [
+        { loc: ['body', 'payee'], msg: 'String should have at least 1 character' },
+        { loc: ['body', 'hour'], msg: 'Input should be less than or equal to 23' }
+      ]
+    }),
+    'Please enter a payee name. Please enter an hour between 0 and 23.'
+  );
+  assert.equal(context.formatApiError({ detail: 'Model not trained yet.' }), 'Model not trained yet.');
+  assert.equal(
+    context.formatApiError({ unexpected: { nested: true } }, 'Safe fallback'),
+    'Safe fallback'
+  );
+  const nonJsonMsg = await context.readErrorResponse(
+    { text: async () => '<html><body>502 Bad Gateway Traceback</body></html>' },
+    'Safe fallback'
+  );
+  assert.equal(nonJsonMsg, 'Safe fallback');
+  assert.ok(!nonJsonMsg.includes('[object Object]') && !nonJsonMsg.includes('Traceback'));
+
+  // Client validation + recovery tests
+  const elements = {
+    pPayee: { value: 'Kailash' },
+    pAmt: { value: '-100' },
+    pHour: { value: '16' },
+    predResult: {
+      textContent: 'stale',
+      replaceChildren(...nodes) { this.textContent = nodes.map(n => n.textContent).join(''); }
+    },
+    predictBtn: { disabled: false }
+  };
+  context.document = {
+    getElementById: id => elements[id] || summary,
+    createElement: () => ({ className: '', textContent: '' })
+  };
+  let fetchCalls = 0;
+  context.ensureAuth = async () => ({ access_token: 'tok' });
+  context.authFetch = async () => {
+    fetchCalls++;
+    return {
+      ok: true,
+      json: async () => ({ predicted_bucket: 'want', confidence_pct: 83.1, probabilities: { want: 83.1, need: 16.9 } })
+    };
+  };
+
+  // Negative amount
+  await context.testPredict();
+  assert.equal(fetchCalls, 0);
+  assert.equal(elements.predResult.textContent, 'Please enter an amount greater than zero.');
+  assert.equal(elements.predictBtn.disabled, false);
+
+  // Empty amount (must not coerce to 0)
+  elements.pAmt.value = '';
+  await context.testPredict();
+  assert.equal(fetchCalls, 0);
+  assert.equal(elements.predResult.textContent, 'Please enter an amount greater than zero.');
+
+  // Invalid hours: 25, -1, 12.5, empty
+  for (const hr of ['25', '-1', '12.5', '']) {
+    elements.pAmt.value = '100';
+    elements.pHour.value = hr;
+    await context.testPredict();
+    assert.equal(fetchCalls, 0);
+    assert.equal(elements.predResult.textContent, 'Please enter an hour between 0 and 23.');
+  }
+
+  // Empty and whitespace-only payee
+  for (const p of ['', '   ']) {
+    elements.pPayee.value = p;
+    elements.pHour.value = '16';
+    await context.testPredict();
+    assert.equal(fetchCalls, 0);
+    assert.equal(elements.predResult.textContent, 'Please enter a payee name.');
+  }
+
+  // Network failure restores controls and shows safe message
+  elements.pPayee.value = 'Bus';
+  elements.pAmt.value = '20';
+  elements.pHour.value = '9';
+  const origAuthFetch = context.authFetch;
+  context.authFetch = async () => { throw new Error('Failed to fetch'); };
+  await context.testPredict();
+  assert.equal(elements.predictBtn.disabled, false);
+  assert.equal(elements.predResult.textContent, 'Unable to reach prediction service. Please try again.');
+
+  // Subsequent valid prediction succeeds without refresh
+  context.authFetch = origAuthFetch;
+  await context.testPredict();
+  assert.equal(fetchCalls, 1);
+  assert.equal(elements.predictBtn.disabled, false);
+  assert.ok(elements.predResult.innerHTML.includes('Predicted: WANT (83.1%)'));
+}
+
 assert.doesNotMatch(script, /(?:\.innerHTML|\bhtml|uHtml|aHtml)\s*\+?=\s*`/);
+
+{
+  const elem = () => ({
+    style: {}, children: [], value:'all', textContent:'',
+    appendChild(el) { this.children.push(el); },
+    replaceChildren() { this.children = []; }
+  });
+  const ui = {diagMeta:elem(),diagFilter:elem(),diagRows:elem()};
+  const doc = {getElementById:id=>ui[id],createElement:elem};
+  const sandbox = {document:doc,__HAS_ENV_CREDS__:false};
+  vm.runInNewContext(script, sandbox);
+  vm.runInNewContext("diagnosticRows = [{id:'sample', occurred_at:'2026-12-30T04:00:00Z', screen:'edit_transaction', operation:'save', error_class:'StateError', frames:['dao.dart:42'], actions:[{at:'2026-12-30T03:59:59Z',action:'change_account'}],resolved:false}]; renderDiagnostics()",sandbox);
+  assert.equal(ui.diagRows.children.length,1);
+  assert.match(JSON.stringify(ui.diagRows.children),/change_account/);
+  assert.match(JSON.stringify(ui.diagRows.children),/dao.dart:42/);
+  ui.diagFilter.value='closed';
+  sandbox.renderDiagnostics();
+  assert.equal(ui.diagRows.children.length,0);
+}

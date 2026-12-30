@@ -151,39 +151,54 @@ void main() {
     });
 
     test('formats paise with and without symbol cleanly', () {
-      expect(CurrencyUtils.formatPaise(4350000, showDecimals: true), '₹43,500.00');
       expect(
-        CurrencyUtils.formatPaise(-10050, includeSymbol: false, showDecimals: true),
+        CurrencyUtils.formatPaise(4350000, showDecimals: true),
+        '₹43,500.00',
+      );
+      expect(
+        CurrencyUtils.formatPaise(
+          -10050,
+          includeSymbol: false,
+          showDecimals: true,
+        ),
         '-100.50',
       );
     });
   });
 
-  test('LedgerDao.completeOnboarding persists user, wallet, and banks', () async {
-    final db = AppDatabase(NativeDatabase.memory());
-    final dao = LedgerDao(db);
+  test(
+    'LedgerDao.completeOnboarding persists user, wallet, and banks',
+    () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      final dao = LedgerDao(db);
 
-    await dao.completeOnboarding(
-      userName: 'Chandru',
-      cashBalancePaise: 150000,
-      banks: const [
-        BankSetupInput(name: 'Canara Bank', last4: '1234', balancePaise: 4200000),
-      ],
-    );
+      await dao.completeOnboarding(
+        userName: 'Chandru',
+        cashBalancePaise: 150000,
+        banks: const [
+          BankSetupInput(
+            name: 'Canara Bank',
+            last4: '1234',
+            balancePaise: 4200000,
+          ),
+        ],
+      );
 
-    final settings = await dao.watchSettings().first;
-    final accounts = await dao.watchAccounts().first;
+      final settings = await dao.watchSettings().first;
+      final accounts = await dao.watchAccounts().first;
 
-    expect(settings?.userName, 'Chandru');
-    expect(settings?.onboardingCompleted, true);
-    expect(accounts.length, 2);
-    expect(accounts.fold<int>(0, (s, a) => s + a.balancePaise), 4350000);
+      expect(settings?.userName, 'Chandru');
+      expect(settings?.onboardingCompleted, true);
+      expect(accounts.length, 2);
+      expect(accounts.fold<int>(0, (s, a) => s + a.balancePaise), 4350000);
 
-    await db.close();
-  });
+      await db.close();
+    },
+  );
 
-  testWidgets('Onboarding flow saves user, wallet, and bank then opens Home',
-      (WidgetTester tester) async {
+  testWidgets('Onboarding flow saves user, wallet, and bank then opens Home', (
+    WidgetTester tester,
+  ) async {
     final fakeDao = _FakeLedgerDao();
     addTearDown(fakeDao.dispose);
 
@@ -203,8 +218,8 @@ void main() {
     // Let the splash screen's final delay expire. Offline setup skips cloud login.
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pumpAndSettle();
-    expect(find.text('What should we call you?'), findsOneWidget);
-    await tester.enterText(find.byType(TextFormField).first, 'Chandru');
+    expect(find.text('Welcome to Kanakkan'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, 'Chandru');
     await tester.tap(find.text('Continue'));
     await tester.pumpAndSettle();
 
@@ -220,8 +235,10 @@ void main() {
     await tester.pumpAndSettle();
 
     // Verify Home Screen renders live data
-    expect(find.text('Hi, Chandru'), findsOneWidget);
+    expect(find.text('Total balance'), findsOneWidget);
     expect(find.text('₹43,500.00'), findsOneWidget);
+    await tester.tap(find.text('Bank'));
+    await tester.pumpAndSettle();
     expect(find.text('Cash Wallet'), findsOneWidget);
     expect(find.text('Canara Bank'), findsOneWidget);
     expect(find.text('A/c ••1234'), findsOneWidget);

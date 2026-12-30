@@ -1,3 +1,4 @@
+import '../core/utils/bank_time.dart';
 import '../core/utils/currency_utils.dart';
 
 enum SmsParseStatus { parsed, ignored, unreadable }
@@ -12,6 +13,7 @@ class ParsedSmsTransaction {
   final String? upiVpa;
   final int? balancePaise;
   final DateTime timestamp;
+  final bool hasBankTime;
   final bool isSalaryCandidate;
   final bool isAtmWithdrawal;
 
@@ -25,6 +27,7 @@ class ParsedSmsTransaction {
     this.upiVpa,
     this.balancePaise,
     required this.timestamp,
+    this.hasBankTime = false,
     this.isSalaryCandidate = false,
     this.isAtmWithdrawal = false,
   });
@@ -65,6 +68,12 @@ class SmsParser {
     caseSensitive: false,
   );
 
+  static final RegExp _mandateStatusRegex = RegExp(
+    r'\b(?:mandate|autopay|auto-?pay|e-?mandate|standing\s+instruction)\b.*\b(?:revoked|cancelled|canceled|paused|suspended|created|registered|modified|expired|deactivated|deleted|set\s*up)\b|'
+    r'\b(?:revoked|cancelled|canceled|paused|suspended)\b.*\b(?:mandate|autopay|auto-?pay|e-?mandate|standing\s+instruction)\b',
+    caseSensitive: false,
+  );
+
   static final RegExp _bankContextRegex = RegExp(
     r'\b(a/c|acct|account|card|debited|credited|upi|imps|neft|rtgs|withdrawn|spent|thru|avl\.?\s*bal|avail\.?\s*bal)\b',
     caseSensitive: false,
@@ -76,7 +85,7 @@ class SmsParser {
   );
 
   static final RegExp _last4Regex = RegExp(
-    r'(?:a/c|acct|account|card)\s*(?:no\.?\s*)?(?:[xX*•]+)?(\d{3,4})\b',
+    r'\b(?:a/c|acct|account|card)\s*(?:no\.?\s*)?[:\-]?\s*(?:ending\s*(?:with|in)?\s*)?(?:[xX*•]+[\s-]*)?(\d{3,4})\b',
     caseSensitive: false,
   );
 
@@ -132,6 +141,10 @@ class SmsParser {
       return SmsParseResult.ignored('Promotional message');
     }
 
+    if (_mandateStatusRegex.hasMatch(normalized)) {
+      return SmsParseResult.ignored('UPI mandate status notice');
+    }
+
     if (!_bankContextRegex.hasMatch(normalized)) {
       return SmsParseResult.ignored('Not a banking SMS');
     }
@@ -163,6 +176,15 @@ class SmsParser {
         ? 'ATM Cash Withdrawal'
         : (_inferPayee(normalized, type) ?? upiVpa ?? bankName);
 
+    // Some alerts separate the printed date and time with a comma or
+    // dash instead of a space. Normalize only a date next to a clock.
+    final timed = normalized.replaceAllMapped(
+      RegExp(
+        r'\b(\d{1,2}[-/](?:\d{1,2}|[A-Za-z]{3,9})[-/](?:20\d{2}|\d{2}))\s*[,-]\s*(?=\d{1,2}:\d{2})',
+      ),
+      (m) => '${m[1]} ',
+    );
+    final at = BankTime.extractExplicitTransactionTimestamp(timed);
     return SmsParseResult.parsed(
       ParsedSmsTransaction(
         bankName: bankName,
@@ -173,7 +195,8 @@ class SmsParser {
         upiRef: _extractFirst(_upiRefRegex, normalized),
         upiVpa: upiVpa,
         balancePaise: _extractPaise(_balanceRegex, normalized),
-        timestamp: receivedAt,
+        timestamp: at ?? receivedAt,
+        hasBankTime: at != null && !at.isAfter(receivedAt.add(const Duration(minutes: 5))),
         isSalaryCandidate:
             type == 'credit' && _salaryRegex.hasMatch(normalized),
         isAtmWithdrawal: isAtm,

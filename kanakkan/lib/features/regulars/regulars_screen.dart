@@ -1,9 +1,14 @@
+import 'package:hugeicons/hugeicons.dart';
+import 'package:kanakkan/core/widgets/app_icon.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/utils/currency_utils.dart';
+import '../../core/utils/transaction_semantics.dart';
+import '../../data/local/app_database.dart' show Transaction;
 import '../../providers/ledger_providers.dart';
+import '../../providers/optimistic.dart';
 import '../transactions/tag_transaction_sheet.dart';
 
 class RegularsScreen extends ConsumerWidget {
@@ -34,8 +39,9 @@ class RegularsScreen extends ConsumerWidget {
               const SizedBox(height: 10),
               TextField(
                 controller: amountCtrl,
-                keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
                 decoration: const InputDecoration(
                   labelText: 'Expected Amount',
                   prefixText: '₹ ',
@@ -94,13 +100,21 @@ class RegularsScreen extends ConsumerWidget {
     if (saved == true) {
       final title = titleCtrl.text.trim();
       final amountPaise = CurrencyUtils.parseRupeesToPaise(amountCtrl.text);
-      if (title.isNotEmpty && amountPaise > 0) {
-        await ref.read(ledgerDaoProvider).addRecurringBill(
-              title: title,
-              expectedAmountPaise: amountPaise,
-              cadence: cadence,
-              nextDueDate: dueDate,
-            );
+      if (title.isNotEmpty && amountPaise > 0 && context.mounted) {
+        await previewSave(
+          context,
+          ref,
+          'bill:$title',
+          '$title • ${CurrencyUtils.formatPaise(amountPaise)}',
+          () => ref
+              .read(ledgerDaoProvider)
+              .addRecurringBill(
+                title: title,
+                expectedAmountPaise: amountPaise,
+                cadence: cadence,
+                nextDueDate: dueDate,
+              ),
+        );
       }
     }
 
@@ -108,182 +122,251 @@ class RegularsScreen extends ConsumerWidget {
     amountCtrl.dispose();
   }
 
-  Future<void> _showPayeeHistorySheet(
-    BuildContext context,
-    String payeeName,
-  ) async {
-    final targetKey = payeeName.trim().toLowerCase();
-    final dateFmt = DateFormat('dd MMM, hh:mm a');
+  String _key(Transaction t) {
+    final vpa = t.upiVpa?.trim().toLowerCase() ?? '';
+    if (vpa.isNotEmpty) return 'upi:$vpa';
+    final name = t.payee.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+    if (const {
+      '',
+      'unknown',
+      'unknown sender',
+      'unknown recipient',
+      'gpay',
+      'google pay',
+      'phonepe',
+      'paytm',
+      'upi',
+      'bank',
+    }.contains(name)) {
+      return '';
+    }
+    return 'name:$name';
+  }
 
+  Future<void> _manageLinks(
+    BuildContext context,
+    WidgetRef ref,
+    String anchor,
+  ) async {
+    final links = ref.read(personLinksProvider).asData?.value;
+    final tx = ref.read(allTransactionsProvider).asData?.value;
+    if (links == null || tx == null) return;
+    final current = links[anchor];
+    final raw = _profiles(tx, const {});
+    final choices = raw.keys
+        .where((k) => k != anchor && links[k] == null)
+        .toList();
+    final linked = links.keys
+        .where((k) => current != null && links[k]?.id == current.id)
+        .toList();
+    final selected = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      builder: (ctx) => ListView(
+        children: [
+          const ListTile(title: Text('Link Another Name')),
+          if (choices.isEmpty) const ListTile(title: Text('No unlinked names')),
+          for (final k in choices)
+            ListTile(
+              title: Text(raw[k]!.first.payee),
+              subtitle: Text('$k • ${raw[k]!.length} entries'),
+              onTap: () => Navigator.pop(ctx, k),
+            ),
+          if (linked.isNotEmpty) const ListTile(title: Text('Unlink')),
+          for (final k in linked)
+            ListTile(
+              title: Text(k),
+              trailing: const AppIcon(HugeIcons.strokeRoundedUnlink01),
+              onTap: () => Navigator.pop(ctx, k),
+            ),
+        ],
+      ),
+    );
+    if (selected == null || !context.mounted) return;
+    final remove = linked.contains(selected);
+    final label = current?.label ?? raw[selected]!.first.payee.trim();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(remove ? 'Unlink this identity?' : 'Same person?'),
+        content: Text(
+          remove
+              ? 'Remove $selected from $label? If only one key remains, both return to separate profiles.'
+              : 'Link $anchor and $selected as $label? This includes past and future exact matches.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(remove ? 'Unlink' : 'Confirm link'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await ref
+          .read(supabaseSyncProvider)
+          .changeLink(
+            anchor: anchor,
+            other: selected,
+            label: label,
+            expected: current?.id,
+            remove: remove,
+          );
+      if (context.mounted) Navigator.pop(context);
+      if (messenger.mounted) {
+        messenger.showSnackBar(
+          const SnackBar(content: Text('Profiles updated')),
+        );
+      }
+    } catch (_) {
+      if (messenger.mounted) {
+        messenger.showSnackBar(
+          const SnackBar(
+            content: Text('Could not verify link. Sync before retrying.'),
+          ),
+        );
+      }
+    }
+  }
+
+  Map<String, List<Transaction>> _profiles(
+    List<Transaction> txns,
+    Map<String, ({String id, String label})> links,
+  ) {
+    final groups = <String, List<Transaction>>{};
+    for (final t in txns) {
+      if (t.isDeleted ||
+          (t.note ?? '').startsWith('own-transfer:') ||
+          isTransactionBalanceAdjustment(t)) {
+        continue;
+      }
+      if (!{'credit', 'debit', 'transfer'}.contains(t.type)) continue;
+      final raw = _key(t);
+      final id = links[raw]?.id;
+      final key = id == null ? raw : 'person:$id';
+      if (key.isEmpty) continue;
+      (groups[key] ??= []).add(t);
+    }
+    for (final group in groups.values) {
+      group.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    }
+    return groups;
+  }
+
+  String _money(int n) => CurrencyUtils.formatPaise(n, showDecimals: true);
+  int _sum(List<Transaction> rows, String type) => rows
+      .where((t) => t.type == type)
+      .fold<int>(0, (n, t) => n + t.amountPaise);
+
+  Future<void> _showPayeeHistorySheet(BuildContext context, String key) async {
+    var filter = 'All';
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (_) => Consumer(
-        builder: (ctx, sheetRef, _) {
-          final theme = Theme.of(ctx);
-          final scheme = theme.colorScheme;
-          final allTxns =
-              sheetRef.watch(allTransactionsProvider).asData?.value ?? const [];
-          final accounts =
-              sheetRef.watch(accountsProvider).asData?.value ?? const [];
-          final accountNames = {for (final a in accounts) a.id: a.name};
-
-          final matching = allTxns
-              .where(
-                (t) =>
-                    !t.isDeleted &&
-                    t.type == 'debit' &&
-                    t.bucket != 'friend' &&
-                    t.payee.trim().toLowerCase() == targetKey,
-              )
-              .toList()
-            ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
-
-          final totalPaise =
-              matching.fold<int>(0, (sum, t) => sum + t.amountPaise);
-          final avgPaise =
-              matching.isEmpty ? 0 : totalPaise ~/ matching.length;
-
-          // Group by account (how the user paid)
-          final Map<String, ({int count, int totalPaise})> byAccount = {};
-          for (final t in matching) {
-            final accName = accountNames[t.accountId] ?? 'Account';
-            final prev = byAccount[accName];
-            byAccount[accName] = (
-              count: (prev?.count ?? 0) + 1,
-              totalPaise: (prev?.totalPaise ?? 0) + t.amountPaise,
-            );
-          }
-
-          return DraggableScrollableSheet(
-            initialChildSize: 0.65,
-            minChildSize: 0.4,
-            maxChildSize: 0.9,
-            expand: false,
-            builder: (_, scrollController) => Padding(
-              padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 40,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: scheme.outlineVariant,
-                        borderRadius: BorderRadius.circular(2),
-                      ),
+      builder: (_) => StatefulBuilder(
+        builder: (_, update) => Consumer(
+          builder: (ctx, ref, _) {
+            final state = ref.watch(allTransactionsProvider);
+            if (state.hasError) {
+              return const Center(child: Text('Could not load history'));
+            }
+            if (state.asData == null) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            final aliases = ref.watch(personLinksProvider);
+            if (aliases.hasError) {
+              return const Center(child: Text('Could not load links'));
+            }
+            if (aliases.asData == null) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            final links = aliases.asData!.value;
+            final rows =
+                _profiles(state.asData!.value, links)[key] ?? <Transaction>[];
+            if (rows.isEmpty) {
+              return const Center(child: Text('No matching entries'));
+            }
+            final sent = _sum(rows, 'debit'), received = _sum(rows, 'credit');
+            final visible = rows
+                .where(
+                  (t) =>
+                      filter == 'All' ||
+                      (filter == 'Sent' && t.type == 'debit') ||
+                      (filter == 'Received' && t.type == 'credit'),
+                )
+                .toList();
+            return FractionallySizedBox(
+              heightFactor: .8,
+              child: SafeArea(
+                child: ListView(
+                  padding: const EdgeInsets.all(16),
+                  children: [
+                    Text(
+                      links[_key(rows.first)]?.label ?? rows.first.payee,
+                      style: Theme.of(ctx).textTheme.titleLarge,
                     ),
-                  ),
-                  const SizedBox(height: 14),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          payeeName,
-                          style: theme.textTheme.titleLarge?.copyWith(
-                            fontWeight: FontWeight.w800,
-                          ),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      Text(
-                        CurrencyUtils.formatPaise(
-                          totalPaise,
-                          showDecimals: true,
-                        ),
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w800,
-                          color: scheme.primary,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '${matching.length} payment${matching.length == 1 ? '' : 's'} • Avg ${CurrencyUtils.formatPaise(avgPaise)} / visit',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
+                    TextButton.icon(
+                      icon: const AppIcon(HugeIcons.strokeRoundedLink01),
+                      label: const Text('Link Another Name / Unlink'),
+                      onPressed: () => _manageLinks(ctx, ref, _key(rows.first)),
                     ),
-                  ),
-                  if (byAccount.isNotEmpty) ...[
-                    const SizedBox(height: 12),
+                    Text(
+                      key.startsWith('person:')
+                          ? 'Confirmed aliases'
+                          : key.startsWith('upi:')
+                          ? key.substring(4)
+                          : 'Grouped by name',
+                    ),
+                    Text(
+                      'Sent ${_money(sent)}  ·  Received ${_money(received)}',
+                    ),
+                    Text(
+                      'Net ${_money(received - sent)} (excluding transfers)',
+                    ),
                     Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
+                      spacing: 6,
                       children: [
-                        for (final entry in byAccount.entries)
-                          Chip(
-                            visualDensity: VisualDensity.compact,
-                            label: Text(
-                              '${entry.key}: ${entry.value.count}x (${CurrencyUtils.formatPaise(entry.value.totalPaise)})',
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
+                        for (final label in ['All', 'Sent', 'Received'])
+                          ChoiceChip(
+                            label: Text(label),
+                            selected: filter == label,
+                            onSelected: (_) => update(() => filter = label),
                           ),
                       ],
                     ),
+                    if (visible.isEmpty)
+                      const Text('No entries for this filter'),
+                    for (final t in visible)
+                      ListTile(
+                        title: Text(t.payee),
+                        subtitle: Text(
+                          DateFormat(
+                            'dd MMM yyyy, hh:mm a',
+                            'en_IN',
+                          ).format(t.timestamp.toLocal()),
+                        ),
+                        trailing: Text(
+                          '${t.type == "debit"
+                              ? "−"
+                              : t.type == "credit"
+                              ? "+"
+                              : "↔"}${_money(t.amountPaise)}',
+                        ),
+                        onTap: () => TagTransactionSheet.show(ctx, t),
+                      ),
                   ],
-                  const SizedBox(height: 12),
-                  const Divider(height: 1),
-                  const SizedBox(height: 8),
-                  Expanded(
-                    child: matching.isEmpty
-                        ? Center(
-                            child: Text(
-                              'No payments found.',
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ),
-                          )
-                        : ListView.separated(
-                            controller: scrollController,
-                            itemCount: matching.length,
-                            separatorBuilder: (_, _) =>
-                                const Divider(height: 1),
-                            itemBuilder: (_, index) {
-                              final txn = matching[index];
-                              final accName =
-                                  accountNames[txn.accountId] ?? 'Account';
-                              final sourceLabel = switch (txn.source) {
-                                'gpay' => 'GPay',
-                                'sms' => 'SMS',
-                                _ => 'Manual',
-                              };
-                              return ListTile(
-                                contentPadding: EdgeInsets.zero,
-                                onTap: () => TagTransactionSheet.show(ctx, txn),
-                                title: Text(
-                                  dateFmt.format(txn.timestamp),
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                subtitle: Text('$accName • $sourceLabel'),
-                                trailing: Text(
-                                  CurrencyUtils.formatPaise(
-                                    -txn.amountPaise,
-                                    showDecimals: true,
-                                  ),
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              );
-                            },
-                          ),
-                  ),
-                ],
+                ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
@@ -292,15 +375,26 @@ class RegularsScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final bills = ref.watch(recurringBillsProvider).asData?.value ?? const [];
-    final habits = ref.watch(frequentHabitsProvider);
+    final history = ref.watch(allTransactionsProvider);
+    final aliases = ref.watch(personLinksProvider);
+    final links =
+        aliases.asData?.value ?? const <String, ({String id, String label})>{};
+    final profiles =
+        _profiles(
+          history.asData?.value ?? const <Transaction>[],
+          links,
+        ).entries.where((e) => e.value.length >= 2).toList()..sort(
+          (a, b) => b.value.first.timestamp.compareTo(a.value.first.timestamp),
+        );
     final fmt = DateFormat('dd MMM yyyy');
 
-    final monthlyTotalPaise = bills.fold<int>(0, (s, b) => s + b.expectedAmountPaise);
+    final monthlyTotalPaise = bills.fold<int>(
+      0,
+      (s, b) => s + b.expectedAmountPaise,
+    );
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Regular Spends'),
-      ),
+      appBar: AppBar(title: const Text('Regulars')),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
         children: [
@@ -330,7 +424,7 @@ class RegularsScreen extends ConsumerWidget {
                   ),
                   FilledButton.tonalIcon(
                     onPressed: () => _showAddBillDialog(context, ref),
-                    icon: const Icon(Icons.add_rounded, size: 18),
+                    icon: const AppIcon(HugeIcons.strokeRoundedAdd01, size: 18),
                     label: const Text('Add Bill'),
                   ),
                 ],
@@ -345,6 +439,7 @@ class RegularsScreen extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 8),
+          const PendingRows('bill:'),
           if (bills.isEmpty)
             const Card(
               child: Padding(
@@ -374,7 +469,10 @@ class RegularsScreen extends ConsumerWidget {
                         ),
                       ),
                       IconButton(
-                        icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                        icon: const AppIcon(
+                          HugeIcons.strokeRoundedDelete02,
+                          size: 20,
+                        ),
                         onPressed: () => ref
                             .read(ledgerDaoProvider)
                             .deleteRecurringBill(bill.id),
@@ -386,47 +484,37 @@ class RegularsScreen extends ConsumerWidget {
             ),
           const SizedBox(height: 20),
           Text(
-            'Frequent Daily Habits (Auto-Detected)',
+            'Regular payments',
             style: theme.textTheme.titleMedium?.copyWith(
               fontWeight: FontWeight.w600,
             ),
           ),
           const SizedBox(height: 8),
-          if (habits.isEmpty)
-            const Card(
-              child: Padding(
-                padding: EdgeInsets.all(16),
-                child: Text(
-                  'Log 2 or more spends at the same payee (like Chai or Fuel) to see habit totals here.',
-                ),
-              ),
-            )
+          if (history.hasError || aliases.hasError)
+            const Text('Could not load regular payments')
+          else if (history.asData == null || aliases.asData == null)
+            const LinearProgressIndicator()
+          else if (profiles.isEmpty)
+            const Text('Two or more entries create a profile.')
           else
-            ...habits.map(
-              (h) => Card(
-                margin: const EdgeInsets.only(bottom: 8),
+            for (final group in profiles)
+              Card(
                 child: ListTile(
-                  onTap: () => _showPayeeHistorySheet(context, h.payee),
-                  leading: CircleAvatar(
-                    backgroundColor: theme.colorScheme.secondaryContainer,
-                    child: Text('${h.count}x'),
-                  ),
                   title: Text(
-                    h.payee,
-                    style: const TextStyle(fontWeight: FontWeight.w600),
+                    links[_key(group.value.first)]?.label ??
+                        group.value.first.payee,
                   ),
                   subtitle: Text(
-                    'Avg ${CurrencyUtils.formatPaise(h.averagePaise)} per visit',
+                    group.key.startsWith('person:')
+                        ? 'Confirmed aliases'
+                        : group.key.startsWith('upi:')
+                        ? group.key.substring(4)
+                        : 'Grouped by name',
                   ),
-                  trailing: Text(
-                    CurrencyUtils.formatPaise(h.totalPaise),
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
+                  trailing: Text('${group.value.length} entries'),
+                  onTap: () => _showPayeeHistorySheet(context, group.key),
                 ),
               ),
-            ),
         ],
       ),
     );

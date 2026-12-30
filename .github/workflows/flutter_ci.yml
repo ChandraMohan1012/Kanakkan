@@ -1,0 +1,93 @@
+name: Flutter & Backend CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["**"]
+
+jobs:
+  flutter-build-and-test:
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: kanakkan
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze code
+        run: flutter analyze
+
+      - name: Run unit & widget tests
+        run: flutter test
+
+      - name: Build debug APK
+        run: flutter build apk --debug
+
+  node-security-and-sql-guard:
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: kanakkan
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install PGlite for local Postgres guard tests
+        run: npm install --prefix build/sync-check --no-save --ignore-scripts @electric-sql/pglite
+
+      - name: Run CFO dashboard XSS & token tests
+        run: node test/dashboard_security.cjs
+
+      - name: Run Supabase sync version guard tests
+        run: node test/sync_guard.cjs
+
+  python-cfo-checks:
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: kanakkan/kanakkan_model
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Syntax check Python modules
+        run: python -m py_compile app.py train.py model_store.py supabase_loader.py cfo_engine.py
+
+      - name: Run Python model & storage unit tests
+        run: python -m unittest discover -s . -p "test_*.py" -v

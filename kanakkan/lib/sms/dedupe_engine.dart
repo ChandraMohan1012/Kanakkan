@@ -5,6 +5,13 @@ import 'package:crypto/crypto.dart';
 class DedupeEngine {
   DedupeEngine._();
 
+  static String? normalizeRef(String? rawRef) {
+    final trimmed = rawRef?.trim() ?? '';
+    if (trimmed.isEmpty) return null;
+    final cleaned = trimmed.replaceAll(RegExp(r'[^A-Za-z0-9]'), '').toLowerCase();
+    return cleaned.isEmpty ? null : cleaned;
+  }
+
   static String computeHash({
     required String type,
     required int amountPaise,
@@ -13,18 +20,16 @@ class DedupeEngine {
     required String payee,
     String? upiRef,
   }) {
-    final cleanRef = upiRef?.trim() ?? '';
-    if (cleanRef.isNotEmpty) {
-      return _sha256('ref:$type:${cleanRef.toLowerCase()}');
+    final cleanRef = normalizeRef(upiRef);
+    if (cleanRef != null) {
+      return _sha256('ref:$type:$cleanRef');
     }
 
-    final minuteBucket =
-        '${timestamp.year}-${timestamp.month.toString().padLeft(2, '0')}-${timestamp.day.toString().padLeft(2, '0')}T'
-        '${timestamp.hour.toString().padLeft(2, '0')}:${timestamp.minute.toString().padLeft(2, '0')}';
+    final eventMs = timestamp.millisecondsSinceEpoch;
     final cleanPayee = payee.trim().toLowerCase();
-    final cleanLast4 = last4.trim();
-
-    return _sha256('fb:$type|$amountPaise|$cleanLast4|$minuteBucket|$cleanPayee');
+    return _sha256(
+      'fb2:$type|$amountPaise|${last4.trim()}|$eventMs|$cleanPayee',
+    );
   }
 
   static String _sha256(String input) {
